@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "InterceptX contributors" }]
-dependencies = ["PySide6>=6.7,<7"]
+dependencies = ["PySide6>=6.7,<7", "cryptography>=42,<47"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "pytest-qt>=4.4,<5", "pytest-asyncio>=0.23,<1", "ruff>=0.5,<1"]
