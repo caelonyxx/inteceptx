@@ -1,6 +1,5 @@
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from interceptx.core.certificates import CertificateAuthority
