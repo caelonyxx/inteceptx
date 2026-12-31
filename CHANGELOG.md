@@ -7,4 +7,5 @@
 - Added atomic user-local configuration persistence.
 - Added rotating application logging.
 - Added a dark PySide6 navigation shell with explicit planned-feature states.
-- Added initial configuration and logging tests.
+- Added configuration, logging, and GUI navigation tests.
+- Added GitHub Actions CI for Python 3.10–3.13 with pytest and Ruff.
