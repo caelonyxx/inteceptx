@@ -4,7 +4,9 @@
 
 InterceptX is intended for security assessments of systems you own or are explicitly authorized to test. Operators are responsible for obtaining and maintaining that authorization.
 
-The initial application foundation does not implement traffic interception or active testing. Future proxy and testing components must default to loopback binding, enforce configured scope at the point of dispatch, expose cancellation, and apply bounded request rates.
+The initial application foundation does not implement traffic interception or active testing. The local CA manager creates an encrypted private key and a self-signed CA certificate; it does not install the CA into any operating-system or browser trust store. Keep the CA password separate from captured traffic and never distribute the CA private key.
+
+Future proxy and testing components must default to loopback binding, enforce configured scope at the point of dispatch, expose cancellation, and apply bounded request rates.
 
 ## Reporting a vulnerability
 
