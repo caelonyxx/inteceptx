@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from interceptx.core.scope import ScopeManager
 
 
-_HEADER_NAME = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _HEADER_END = b"\r\n\r\n"
 
 
