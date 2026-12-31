@@ -45,7 +45,11 @@ class CertificateAuthority:
     def create(self, password: str) -> Path:
         """Create a new CA; refuse to overwrite an existing CA."""
         self._validate_password(password)
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            self.directory.chmod(0o700)
+        except OSError:
+            pass
         if self.certificate_path.exists() or self.private_key_path.exists():
             raise FileExistsError("A CA already exists in this directory")
 
@@ -111,6 +115,8 @@ class CertificateAuthority:
         )
         if not isinstance(ca_key, rsa.RSAPrivateKey):
             raise ValueError("Unsupported CA private key type")
+        if ca_key.public_key().public_numbers() != ca_certificate.public_key().public_numbers():
+            raise ValueError("CA certificate and private key do not match")
 
         leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(UTC)
