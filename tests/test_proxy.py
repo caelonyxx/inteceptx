@@ -1,0 +1,157 @@
+import asyncio
+
+from interceptx.core.proxy import ProxyServer
+from interceptx.core.scope import ScopeManager, ScopeRule
+
+
+def test_http_forwarding_rewrites_absolute_form_and_returns_response():
+    async def scenario():
+        seen = {}
+
+        async def origin(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            seen["head"] = head
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
+        origin_port = origin_server.sockets[0].getsockname()[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        proxy = ProxyServer(scope, port=0)
+        proxy_host, proxy_port = await proxy.start()
+
+        try:
+            reader, writer = await asyncio.open_connection(proxy_host, proxy_port)
+            writer.write(
+                f"GET http://127.0.0.1:{origin_port}/hello?x=1 HTTP/1.1\r\n"
+                "Host: wrong.example\r\nConnection: keep-alive\r\n\r\n".encode("ascii")
+            )
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+
+            assert response.startswith(b"HTTP/1.1 200 OK")
+            assert response.endswith(b"ok")
+            assert b"GET /hello?x=1 HTTP/1.1" in seen["head"]
+            assert f"Host: 127.0.0.1:{origin_port}".encode() in seen["head"]
+            assert b"wrong.example" not in seen["head"]
+        finally:
+            await proxy.stop()
+            origin_server.close()
+            await origin_server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_out_of_scope_http_request_is_blocked_before_connect():
+    async def scenario():
+        proxy = ProxyServer(ScopeManager(), port=0)
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                b"GET http://127.0.0.1:9/private HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            assert response.startswith(b"HTTP/1.1 403 ")
+        finally:
+            await proxy.stop()
+
+    asyncio.run(scenario())
+
+
+def test_connect_establishes_scoped_raw_tunnel():
+    async def scenario():
+        async def echo(reader, writer):
+            data = await reader.readexactly(4)
+            writer.write(data)
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        echo_server = await asyncio.start_server(echo, "127.0.0.1", 0)
+        target_port = echo_server.sockets[0].getsockname()[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({target_port})))
+        proxy = ProxyServer(scope, port=0)
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                f"CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\n"
+                "Host: 127.0.0.1\r\n\r\n".encode("ascii")
+            )
+            await writer.drain()
+            response_head = await reader.readuntil(b"\r\n\r\n")
+            assert response_head.startswith(b"HTTP/1.1 200 Connection Established")
+            writer.write(b"ping")
+            await writer.drain()
+            assert await reader.readexactly(4) == b"ping"
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await proxy.stop()
+            echo_server.close()
+            await echo_server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_content_length_is_rejected():
+    async def scenario():
+        proxy = ProxyServer(ScopeManager(), port=0)
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                b"POST http://127.0.0.1:80/ HTTP/1.1\r\n"
+                b"Content-Length: 0\r\nContent-Length: 0\r\n\r\n"
+            )
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            assert response.startswith(b"HTTP/1.1 400 ")
+        finally:
+            await proxy.stop()
+
+    asyncio.run(scenario())
+
+
+def test_chunked_request_body_is_rejected_until_framing_support_exists():
+    async def scenario():
+        proxy = ProxyServer(ScopeManager(), port=0)
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                b"POST http://127.0.0.1:80/ HTTP/1.1\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            assert response.startswith(b"HTTP/1.1 501 ")
+        finally:
+            await proxy.stop()
+
+    asyncio.run(scenario())
+
+
+def test_proxy_refuses_non_loopback_listener():
+    try:
+        ProxyServer(ScopeManager(), host="0.0.0.0")
+    except ValueError as exc:
+        assert "loopback" in str(exc)
+    else:
+        raise AssertionError("non-loopback proxy binding was accepted")
