@@ -10,7 +10,7 @@ import hashlib
 import ipaddress
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography import x509
@@ -56,7 +56,7 @@ class CertificateAuthority:
                 x509.NameAttribute(NameOID.COMMON_NAME, "InterceptX Testing CA"),
             ]
         )
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         certificate = (
             x509.CertificateBuilder()
             .subject_name(subject)
