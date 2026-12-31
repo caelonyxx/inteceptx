@@ -45,8 +45,9 @@ class ProxyServer:
             raise ValueError("port must be between 0 and 65535")
         if min(connect_timeout, io_timeout) <= 0:
             raise ValueError("timeouts must be positive")
-        if min(max_header_bytes, max_body_bytes, max_response_bytes, max_connections) <= 0:
-            raise ValueError("proxy limits must be positive")
+        limits = (max_header_bytes, max_body_bytes, max_response_bytes, max_connections)
+        if any(type(limit) is not int or limit <= 0 for limit in limits):
+            raise ValueError("proxy limits must be positive integers")
         self.scope = scope
         self.host = host
         self.port = port
@@ -199,14 +200,21 @@ class ProxyServer:
         decision = self.scope.evaluate(url)
         if not decision.allowed:
             raise ProxyError("403 Destination Outside Configured Scope")
+        if any(name.lower() == b"expect" for name, _ in headers):
+            raise ProxyError("417 Expectation Failed")
+        if any(name.lower() == b"upgrade" for name, _ in headers):
+            raise ProxyError("501 Protocol Upgrade Not Supported")
         body_length = self._request_body_length(headers)
         body = await asyncio.wait_for(
             client_reader.readexactly(body_length), timeout=self.io_timeout
         )
 
-        upstream_reader, upstream_writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port), timeout=self.connect_timeout
-        )
+        try:
+            upstream_reader, upstream_writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port), timeout=self.connect_timeout
+            )
+        except OSError:
+            raise ProxyError("502 Bad Gateway") from None
         self._active_writers.add(upstream_writer)
         try:
             path = parsed.path or "/"
