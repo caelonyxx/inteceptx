@@ -2,9 +2,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from interceptx.ui.main_window import NAV_ITEMS, MainWindow
+from interceptx.ui.main_window import NAV_ITEMS, MainWindow  # noqa: E402
 
 
 def test_main_window_builds_all_navigation_pages():
