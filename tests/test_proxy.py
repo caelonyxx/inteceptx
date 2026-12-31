@@ -108,7 +108,9 @@ def test_connect_establishes_scoped_raw_tunnel():
 
 def test_duplicate_content_length_is_rejected():
     async def scenario():
-        proxy = ProxyServer(ScopeManager(), port=0)
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({80})))
+        proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
             reader, writer = await asyncio.open_connection(host, port)
@@ -129,7 +131,9 @@ def test_duplicate_content_length_is_rejected():
 
 def test_chunked_request_body_is_rejected_until_framing_support_exists():
     async def scenario():
-        proxy = ProxyServer(ScopeManager(), port=0)
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({80})))
+        proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
             reader, writer = await asyncio.open_connection(host, port)
