@@ -189,7 +189,7 @@ class ProxyServer:
             parsed = urlsplit(url)
             if parsed.scheme.lower() != "http" or not parsed.hostname:
                 raise ValueError
-            if parsed.username is not None or parsed.password is not None:
+            if parsed.username is not None or parsed.password is not None or parsed.fragment:
                 raise ValueError
             host = parsed.hostname
             port = parsed.port or 80
@@ -223,10 +223,13 @@ class ProxyServer:
                 b"connection", b"proxy-connection", b"proxy-authorization",
                 b"keep-alive", b"te", b"trailer", b"upgrade",
             }
-            kept = [(name, value) for name, value in headers if name.lower() not in removed]
-            if not any(name.lower() == b"host" for name, _ in kept):
-                authority = parsed.netloc.encode("ascii")
-                kept.append((b"Host", authority))
+            kept = [
+                (name, value)
+                for name, value in headers
+                if name.lower() not in removed and name.lower() != b"host"
+            ]
+            authority = parsed.netloc.encode("ascii")
+            kept.append((b"Host", authority))
             kept.append((b"Connection", b"close"))
             outgoing.extend(name + b": " + value for name, value in kept)
             upstream_writer.write(b"\r\n".join(outgoing) + _HEADER_END + body)
@@ -277,7 +280,10 @@ class ProxyServer:
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
-            await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
+            try:
+                await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
+            except asyncio.TimeoutError:
+                pass
         finally:
             upstream_writer.close()
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
@@ -303,7 +309,7 @@ class ProxyServer:
             asyncio.create_task(pipe(upstream_reader, client_writer)),
         }
         try:
-            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in tasks:
                 if not task.done():
