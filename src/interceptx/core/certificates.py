@@ -119,7 +119,7 @@ class CertificateAuthority:
             raise ValueError("CA certificate and private key do not match")
 
         leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, normalized)])
         certificate = (
             x509.CertificateBuilder()
