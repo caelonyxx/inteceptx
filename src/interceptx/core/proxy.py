@@ -1,7 +1,8 @@
-"""Bounded, loopback-only HTTP proxy with scope-checked CONNECT tunneling.
+"""Loopback-only HTTP proxy with scoped, DNS-pinned outbound transport.
 
-HTTP/1.1 requests are forwarded one per client connection. HTTPS interception
-is opt-in and requires an explicitly initialized local testing CA.
+HTTP/1.1 requests use the shared bounded framing parser. Client keep-alive is
+supported by processing multiple requests per connection; upstream exchanges
+are deliberately isolated to one request per connection.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ class ProxyServer:
             raise ValueError("Proxy listener must bind to loopback")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
-        if min(connect_timeout, io_timeout) <= 0:
+        if min(connect_timeout, io_timeout, websocket_idle_timeout) <= 0:
             raise ValueError("timeouts must be positive")
         limits = (
             max_header_bytes, max_body_bytes, max_response_bytes, max_connections,
@@ -266,6 +267,8 @@ class ProxyServer:
                 if tls_port is not None and tls_port != 443:
                     authority += ":" + str(tls_port)
                 target_text = "https://" + authority + target_text
+            if any(ord(char) <= 32 or ord(char) == 127 for char in target_text):
+                raise ValueError
             parsed = urlsplit(target_text)
             if (
                 parsed.scheme.lower() != scheme
@@ -294,7 +297,11 @@ class ProxyServer:
             return
         try:
             authority = urlsplit("//" + host_values[0].decode("ascii"))
-            if authority.hostname is None:
+            if (
+                authority.hostname is None or authority.username is not None
+                or authority.password is not None or authority.path
+                or authority.query or authority.fragment
+            ):
                 raise ValueError
             if normalize_host(authority.hostname) != normalize_host(tls_host):
                 raise ValueError
@@ -319,6 +326,13 @@ class ProxyServer:
         request_url, parsed, host, port = self._request_url(
             target, scheme, tls_host, tls_port
         )
+        if len(values(headers, b"host")) > 1:
+            raise ProxyError("400 Duplicate Host Header")
+        connection_options = (
+            tokens(headers, b"connection") | tokens(headers, b"proxy-connection")
+        )
+        if connection_options & {b"content-length", b"transfer-encoding", b"host"}:
+            raise ProxyError("400 Connection Header Nominates Framing Or Routing Field")
         decision = self.scope.evaluate(request_url)
         if not decision.allowed:
             raise ProxyError("403 Destination Outside Configured Scope")
@@ -333,6 +347,8 @@ class ProxyServer:
             raise ProxyError("501 Protocol Upgrade Not Supported")
 
         body, body_framed = await self._read_request_body(client_reader, headers)
+        if self._is_websocket_request(method, headers) and body:
+            raise ProxyError("400 WebSocket Handshake Must Not Have A Request Body")
         keep_alive = self._keep_alive(version, headers)
         started_at = time.perf_counter()
         try:
