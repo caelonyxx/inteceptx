@@ -101,7 +101,9 @@ def test_websocket_relay_and_message_hook(tmp_path):
         assert await reader.readexactly(7) == encode_websocket_frame(b"HELLO", 1)
         writer.write(encode_websocket_frame(b"\x03\xe8", 8, mask=mask))
         assert await reader.readexactly(4) == encode_websocket_frame(b"\x03\xe8", 8)
-        assert "WS-SEND-TEXT" in [r.method for r in store.list()]
+        recorded = [r for r in store.list() if r.method == "WS-SEND-TEXT"]
+        assert recorded
+        assert recorded[0].request_body.startswith(b"[BODY OMITTED:")
 
     hook = lambda direction, opcode, data: data.upper() if direction == "send" else data
     asyncio.run(_with_proxy(origin, scenario, traffic_store=store, websocket_hook=hook))
