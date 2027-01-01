@@ -42,8 +42,12 @@ def analyze_response(url: str, status_code: int | None,
                      headers: tuple[tuple[str, str], ...],
                      body: bytes = b"") -> list[Finding]:
     """Return deterministic passive findings for one captured HTTP response."""
-    parsed = urlsplit(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return []
+    if status_code is None or parsed.scheme not in {"http", "https"} or not hostname:
         return []
     h = _header_map(headers)
     found: list[Finding] = []
