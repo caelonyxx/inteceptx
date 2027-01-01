@@ -33,7 +33,7 @@ def test_http_forwarding_rewrites_absolute_form_and_returns_response():
             reader, writer = await asyncio.open_connection(proxy_host, proxy_port)
             writer.write(
                 f"GET http://127.0.0.1:{origin_port}/hello?x=1 HTTP/1.1\r\n"
-                "Host: wrong.example\r\nConnection: keep-alive\r\n\r\n".encode("ascii")
+                "Host: wrong.example\r\nConnection: close\r\n\r\n".encode("ascii")
             )
             await writer.drain()
             response = await reader.read()
@@ -133,25 +133,52 @@ def test_duplicate_content_length_is_rejected():
     asyncio.run(scenario())
 
 
-def test_chunked_request_body_is_rejected_until_framing_support_exists():
+def test_chunked_request_body_is_decoded_before_forwarding():
     async def scenario():
+        seen = {}
+
+        async def origin(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            seen["head"] = head
+            length = int(next(
+                line.split(b":", 1)[1].strip()
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            ))
+            seen["body"] = await reader.readexactly(length)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
+        origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({80})))
+        scope.add_rule(ScopeRule(
+            "127.0.0.1", ports=frozenset({origin_port}), allow_private=True
+        ))
         proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
-                b"POST http://127.0.0.1:80/ HTTP/1.1\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n"
+                f"POST http://127.0.0.1:{origin_port}/ HTTP/1.1\r\n".encode()
+                + b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                + b"5\r\nhello\r\n0\r\n\r\n"
             )
             await writer.drain()
             response = await reader.read()
             writer.close()
             await writer.wait_closed()
-            assert response.startswith(b"HTTP/1.1 501 ")
+            assert response.startswith(b"HTTP/1.1 200 OK")
+            assert response.endswith(b"ok")
+            assert b"Content-Length: 5" in seen["head"]
+            assert b"Transfer-Encoding" not in seen["head"]
+            assert seen["body"] == b"hello"
         finally:
             await proxy.stop()
+            origin_server.close()
+            await origin_server.wait_closed()
 
     asyncio.run(scenario())
 
@@ -188,7 +215,7 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
                 f"GET http://127.0.0.1:{origin_port}/private HTTP/1.1\r\n"
-                "Authorization: Bearer top-secret\r\n\r\n".encode("ascii")
+                "Authorization: Bearer top-secret\r\nConnection: close\r\n\r\n".encode("ascii")
             )
             await writer.drain()
             response = await reader.read()
@@ -266,7 +293,7 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
                 b"HTTP/1.1 200 Connection Established"
             )
             await writer.start_tls(client_context, server_hostname="127.0.0.1")
-            writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
             await writer.drain()
             response = await reader.read()
             assert response.startswith(b"HTTP/1.1 200 OK")
