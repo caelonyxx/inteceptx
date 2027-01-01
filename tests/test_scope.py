@@ -71,3 +71,61 @@ def test_host_normalization_handles_idna_and_ip_literals():
     assert normalize_host("BÜCHER.example") == "xn--bcher-kva.example"
     assert normalize_host("127.0.0.1") == "127.0.0.1"
     assert normalize_host("::1") == "::1"
+
+
+
+def test_private_cidr_scope_is_narrow_and_persisted(tmp_path):
+    path = tmp_path / "scope.json"
+    scope = ScopeManager.load(path)
+    scope.add_rule(
+        ScopeRule(
+            "lab.example",
+            frozenset({443}),
+            private_networks=("192.168.10.0/24", "fd00:10::/64"),
+        )
+    )
+
+    decision = scope.evaluate("https://lab.example/")
+    assert decision.allowed
+    assert decision.private_networks == ("192.168.10.0/24", "fd00:10::/64")
+
+    restored = ScopeManager.load(path)
+    assert restored.rules[0].private_networks == (
+        "192.168.10.0/24",
+        "fd00:10::/64",
+    )
+
+
+@pytest.mark.parametrize(
+    "cidr",
+    [
+        "0.0.0.0/0",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "2001:db8::/32",
+        "::/0",
+    ],
+)
+def test_private_cidr_scope_rejects_public_and_special_ranges(cidr):
+    with pytest.raises(ValueError):
+        ScopeRule("lab.example", private_networks=(cidr,))
+
+
+def test_private_networks_can_authorize_specific_private_destination():
+    scope = ScopeManager()
+    scope.add_rule(
+        ScopeRule(
+            "lab.example",
+            private_networks=("192.168.10.0/24",),
+        )
+    )
+    decision = scope.evaluate("https://lab.example/")
+    assert decision.allowed
+    assert decision.private_networks == ("192.168.10.0/24",)
+    assert decision.allow_private is False
+
+
+def test_scope_rule_boolean_flags_are_strict():
+    with pytest.raises(ValueError):
+        ScopeRule("lab.example", allow_private=1)
