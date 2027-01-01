@@ -8,7 +8,6 @@ explicitly consented feature planned for the next stage.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
 from urllib.parse import urlsplit
 
