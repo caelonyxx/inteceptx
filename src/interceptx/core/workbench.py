@@ -6,7 +6,6 @@ share the same parsing and transformation behavior.
 from __future__ import annotations
 
 import base64
-import binascii
 import difflib
 import html
 import json
