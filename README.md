@@ -47,6 +47,19 @@ pytest
 
 The Qt shell test uses the offscreen platform plugin in headless environments. CI runs the test and lint suite on Python 3.10–3.13.
 
+## Security checks and release builds
+
+Dependency vulnerabilities are checked by the `Dependency security` workflow on pushes, pull requests, and a weekly schedule. Run the same audit locally with:
+
+```bash
+python -m pip install pip-audit
+pip-audit
+```
+
+Cross-platform desktop bundles are built by the `Release builds` workflow for Windows, macOS, and Linux. Run it manually from the Actions tab, or push a version tag such as `v0.1.0`. Each platform bundle is uploaded as a workflow artifact for 30 days.
+
+The current automated bundles are **unsigned**. They are engineering/test builds, not notarized or code-signed installers. Before public distribution, configure platform signing identities, macOS notarization, and a verified release checksum/signature process. Users should verify downloads and obtain builds only from the project's official release workflow.
+
 ## Project layout
 
 ```text
