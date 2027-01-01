@@ -65,3 +65,22 @@ def test_short_password_is_rejected(tmp_path):
     authority = CertificateAuthority(tmp_path / "ca")
     with pytest.raises(ValueError, match="12 characters"):
         authority.create("short")
+
+
+def test_ca_and_leaf_include_subject_and_authority_key_identifiers(tmp_path):
+    authority = CertificateAuthority(tmp_path / "ca")
+    ca_path = authority.create(PASSWORD)
+    issued = authority.issue_host_certificate("example.com", PASSWORD)
+
+    ca = x509.load_pem_x509_certificate(ca_path.read_bytes())
+    leaf = x509.load_pem_x509_certificate(issued.certificate_path.read_bytes())
+
+    ca_ski = ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    ca_aki = ca.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value
+    leaf_ski = leaf.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    leaf_aki = leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value
+
+    assert ca_ski.digest == x509.SubjectKeyIdentifier.from_public_key(ca.public_key()).digest
+    assert ca_aki.key_identifier == ca_ski.digest
+    assert leaf_ski.digest == x509.SubjectKeyIdentifier.from_public_key(leaf.public_key()).digest
+    assert leaf_aki.key_identifier == ca_ski.digest
