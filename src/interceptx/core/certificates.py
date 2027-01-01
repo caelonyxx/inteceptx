@@ -121,7 +121,7 @@ class CertificateAuthority:
     def _issue(self, host: str, password: str, validity_days: int) -> IssuedCertificate:
         """Issue a server certificate for one validated DNS name or IP address."""
         self._validate_password(password)
-        if not 1 <= validity_days <= 397:
+        if type(validity_days) is not int or not 1 <= validity_days <= 397:
             raise ValueError("validity_days must be between 1 and 397")
         normalized, san = self._normalize_host(host)
         ca_certificate = x509.load_pem_x509_certificate(self.certificate_path.read_bytes())
@@ -133,8 +133,64 @@ class CertificateAuthority:
         if ca_key.public_key().public_numbers() != ca_certificate.public_key().public_numbers():
             raise ValueError("CA certificate and private key do not match")
 
-        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         now = datetime.now(timezone.utc)
+        try:
+            ca_constraints = ca_certificate.extensions.get_extension_for_class(
+                x509.BasicConstraints
+            ).value
+            ca_usage = ca_certificate.extensions.get_extension_for_class(
+                x509.KeyUsage
+            ).value
+            if (
+                not ca_constraints.ca
+                or not ca_usage.key_cert_sign
+                or not ca_certificate.not_valid_before_utc <= now
+                or not now < ca_certificate.not_valid_after_utc
+            ):
+                raise ValueError("Configured certificate is not a currently valid signing CA")
+        except x509.ExtensionNotFound as exc:
+            raise ValueError("Configured certificate lacks CA constraints or key usage") from exc
+
+        fingerprint = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+        certificate_path = self.directory / f"host-{fingerprint}.pem"
+        private_key_path = self.directory / f"host-{fingerprint}-key.pem"
+
+        # Validate the cache before doing expensive RSA key generation/signing.
+        try:
+            old = x509.load_pem_x509_certificate(certificate_path.read_bytes())
+            old_key = serialization.load_pem_private_key(
+                private_key_path.read_bytes(), password=password.encode("utf-8")
+            )
+            old.verify_directly_issued_by(ca_certificate)
+            names = old.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value
+            constraints = old.extensions.get_extension_for_class(
+                x509.BasicConstraints
+            ).value
+            extended_usage = old.extensions.get_extension_for_class(
+                x509.ExtendedKeyUsage
+            ).value
+            key_usage = old.extensions.get_extension_for_class(x509.KeyUsage).value
+            old_now = datetime.now(timezone.utc)
+            if (
+                list(names) == [san]
+                and old.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == normalized
+                and constraints.ca is False
+                and ExtendedKeyUsageOID.SERVER_AUTH in extended_usage
+                and key_usage.digital_signature
+                and key_usage.key_encipherment
+                and old.not_valid_before_utc <= old_now
+                and old_now < old.not_valid_after_utc - timedelta(days=1)
+                and old.public_key().public_numbers() == old_key.public_key().public_numbers()
+            ):
+                return IssuedCertificate(normalized, certificate_path, private_key_path)
+        except Exception:
+            pass
+
+        certificate_path.unlink(missing_ok=True)
+        private_key_path.unlink(missing_ok=True)
+        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, normalized)])
         certificate = (
             x509.CertificateBuilder()
@@ -150,37 +206,30 @@ class CertificateAuthority:
                 critical=False,
             )
             .add_extension(
-                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
-            )
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(
                 x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()),
                 critical=False,
             )
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    key_encipherment=True,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    content_commitment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+                critical=False,
+            )
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .sign(ca_key, hashes.SHA256())
         )
-
-        fingerprint = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
-        certificate_path = self.directory / f"host-{fingerprint}.pem"
-        private_key_path = self.directory / f"host-{fingerprint}-key.pem"
-        try:
-            old = x509.load_pem_x509_certificate(certificate_path.read_bytes())
-            old_key = serialization.load_pem_private_key(
-                private_key_path.read_bytes(), password=password.encode("utf-8")
-            )
-            old.verify_directly_issued_by(ca_certificate)
-            names = old.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-            now = datetime.now(timezone.utc)
-            if (
-                list(names) == [san]
-                and old.not_valid_before_utc <= now < old.not_valid_after_utc - timedelta(days=1)
-                and old.public_key().public_numbers() == old_key.public_key().public_numbers()
-            ):
-                return IssuedCertificate(normalized, certificate_path, private_key_path)
-        except Exception:
-            pass
-        certificate_path.unlink(missing_ok=True)
-        private_key_path.unlink(missing_ok=True)
         self._write_private(
             private_key_path,
             leaf_key.private_bytes(
