@@ -5,9 +5,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTextBrowser, QVBoxLayout, QWidget, QLineEdit,
+    QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
+from interceptx.core.workbench import compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame
 
 NAV_ITEMS = (
     "Dashboard", "Proxy", "HTTP History", "Repeater", "Intruder", "WebSocket",
@@ -143,8 +144,142 @@ class MainWindow(QMainWindow):
             f"{record.response_body.decode('utf-8', errors='replace')}"
         )
 
+
+    @staticmethod
+    def _decoder_page() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        mode = QComboBox()
+        mode.addItems(["base64", "base64url", "hex", "url", "html", "jwt"])
+        source, result = QPlainTextEdit(), QPlainTextEdit()
+        result.setReadOnly(True)
+        actions = QHBoxLayout()
+        def run(operation: str) -> None:
+            try:
+                fn = decode_value if operation == "decode" else encode_value
+                result.setPlainText(fn(source.toPlainText(), mode.currentText()))
+            except (ValueError, UnicodeError) as exc:
+                result.setPlainText("Error: " + str(exc))
+        decode, encode = QPushButton("Decode"), QPushButton("Encode")
+        decode.clicked.connect(lambda: run("decode"))
+        encode.clicked.connect(lambda: run("encode"))
+        actions.addWidget(mode)
+        actions.addWidget(decode)
+        actions.addWidget(encode)
+        layout.addLayout(actions)
+        layout.addWidget(QLabel("Input"))
+        layout.addWidget(source, 1)
+        layout.addWidget(QLabel("Result"))
+        layout.addWidget(result, 1)
+        return page
+
+    @staticmethod
+    def _comparer_page() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        panes = QSplitter(Qt.Orientation.Horizontal)
+        left, right = QPlainTextEdit(), QPlainTextEdit()
+        left.setPlaceholderText("Original message")
+        right.setPlaceholderText("Modified message")
+        panes.addWidget(left)
+        panes.addWidget(right)
+        result = QPlainTextEdit()
+        result.setReadOnly(True)
+        button = QPushButton("Compare")
+        button.clicked.connect(lambda: result.setPlainText(compare_text(
+            left.toPlainText(), right.toPlainText()
+        )))
+        layout.addWidget(panes, 2)
+        layout.addWidget(button)
+        layout.addWidget(QLabel("Unified diff"))
+        layout.addWidget(result, 1)
+        return page
+
+    @staticmethod
+    def _repeater_page() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        method, target = QComboBox(), QLineEdit()
+        method.addItems(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+        target.setPlaceholderText("Request target, e.g. /api/resource")
+        headers, body, result = QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
+        headers.setPlaceholderText("Host: example.test")
+        body.setPlaceholderText("Request body")
+        result.setReadOnly(True)
+        button = QPushButton("Build request preview")
+        def build() -> None:
+            try:
+                from interceptx.core.workbench import HttpRequest
+                parsed = []
+                for line in headers.toPlainText().splitlines():
+                    if ":" not in line:
+                        raise ValueError("Each header must contain a colon")
+                    name, value = line.split(":", 1)
+                    parsed.append((name.strip(), value.strip()))
+                request = HttpRequest(method.currentText(), target.text(),
+                                      tuple(parsed), body.toPlainText().encode())
+                result.setPlainText(request.to_bytes().decode("latin-1"))
+            except (ValueError, UnicodeError) as exc:
+                result.setPlainText("Error: " + str(exc))
+        button.clicked.connect(build)
+        layout.addWidget(method)
+        layout.addWidget(target)
+        layout.addWidget(QLabel("Headers"))
+        layout.addWidget(headers, 1)
+        layout.addWidget(QLabel("Body"))
+        layout.addWidget(body, 1)
+        layout.addWidget(button)
+        layout.addWidget(QLabel("Serialized request preview — not sent"))
+        layout.addWidget(result, 1)
+        return page
+
+    @staticmethod
+    def _websocket_page() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        source, result = QPlainTextEdit(), QPlainTextEdit()
+        source.setPlaceholderText("UTF-8 payload to encode, or hex frame bytes to decode")
+        result.setReadOnly(True)
+        opcode = QComboBox()
+        opcode.addItem("Text", 1)
+        opcode.addItem("Binary", 2)
+        actions = QHBoxLayout()
+        encode, decode = QPushButton("Encode frame"), QPushButton("Decode hex frame")
+        def do_encode() -> None:
+            wire = encode_websocket_frame(source.toPlainText().encode(),
+                                          opcode=opcode.currentData())
+            result.setPlainText(wire.hex())
+        def do_decode() -> None:
+            try:
+                frame = decode_websocket_frame(bytes.fromhex(source.toPlainText()))
+                result.setPlainText(
+                    "FIN: " + str(frame.fin) + "\nOpcode: " + str(frame.opcode) +
+                    "\nMasked: " + str(frame.masked) + "\nPayload: " +
+                    frame.payload.decode("utf-8", errors="replace")
+                )
+            except ValueError as exc:
+                result.setPlainText("Error: " + str(exc))
+        encode.clicked.connect(do_encode)
+        decode.clicked.connect(do_decode)
+        actions.addWidget(opcode)
+        actions.addWidget(encode)
+        actions.addWidget(decode)
+        layout.addLayout(actions)
+        layout.addWidget(source, 1)
+        layout.addWidget(QLabel("Frame result"))
+        layout.addWidget(result, 1)
+        return page
+
     @staticmethod
     def _make_page(name: str) -> QWidget:
+        if name == "Decoder":
+            return MainWindow._decoder_page()
+        if name == "Comparer":
+            return MainWindow._comparer_page()
+        if name == "Repeater":
+            return MainWindow._repeater_page()
+        if name == "WebSocket":
+            return MainWindow._websocket_page()
         page = QWidget()
         layout = QVBoxLayout(page)
         title = QLabel(name)
