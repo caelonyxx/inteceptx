@@ -11,6 +11,7 @@ import concurrent.futures
 import ipaddress
 import socket
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -172,14 +173,18 @@ def connect_socket(
     timeout: float = 10.0,
 ) -> socket.socket:
     """Connect to one validated sockaddr without performing a second DNS lookup."""
+    deadline = time.monotonic() + timeout
     records = _resolve_records(host, port, timeout)
     candidates = _validate_records(records, host=host, allow_private=allow_private)
     last_error: OSError | None = None
 
     for candidate in candidates:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
         sock = socket.socket(candidate.family, candidate.socktype, candidate.proto)
         try:
-            sock.settimeout(timeout)
+            sock.settimeout(remaining)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             sock.connect(candidate.sockaddr)
             return sock
