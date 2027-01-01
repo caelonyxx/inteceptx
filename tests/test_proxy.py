@@ -1,6 +1,25 @@
 import asyncio
 import ssl
 
+async def _start_client_tls(writer, context, server_hostname):
+    start_tls = getattr(writer, "start_tls", None)
+    if start_tls is not None:
+        await start_tls(context, server_hostname=server_hostname)
+        return
+    await writer.drain()
+    transport = await asyncio.get_running_loop().start_tls(
+        writer.transport,
+        writer._protocol,
+        context,
+        server_side=False,
+        server_hostname=server_hostname,
+        ssl_handshake_timeout=10,
+    )
+    if transport is None:
+        raise RuntimeError("TLS client transport upgrade failed")
+    writer._transport = transport
+
+
 from interceptx.core.certificates import CertificateAuthority
 
 from interceptx.core.proxy import ProxyServer
@@ -292,7 +311,7 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
             assert (await reader.readuntil(b"\r\n\r\n")).startswith(
                 b"HTTP/1.1 200 Connection Established"
             )
-            await writer.start_tls(client_context, server_hostname="127.0.0.1")
+            await _start_client_tls(writer, client_context, "127.0.0.1")
             writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
             await writer.drain()
             response = await reader.read()
