@@ -29,7 +29,9 @@ jobs:
           python -m pip install . pyinstaller
       - name: Build desktop application
         run: python -m PyInstaller --noconfirm --clean --windowed --name InterceptX --paths src src/interceptx/main.py
-      - name: Upload packaged application
+      - name: Generate SHA-256 manifest
+        run: python scripts/write_checksums.py
+      - name: Upload packaged application and checksums
         uses: actions/upload-artifact@v4
         with:
           name: InterceptX-${{ runner.os }}-${{ runner.arch }}
@@ -37,5 +39,6 @@ jobs:
             dist/InterceptX
             dist/InterceptX.exe
             dist/InterceptX.app
+            dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
