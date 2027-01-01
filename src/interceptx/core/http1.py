@@ -223,6 +223,10 @@ async def read_response(
                 raise FramingError(502, "Malformed Status Line")
             status = int(match[1])
             headers = parse_headers(lines[1:])
+            if 100 <= status < 200 and status != 101:
+                if values(headers, b"content-length") or values(headers, b"transfer-encoding"):
+                    raise FramingError(502, "Body Framing On Informational Response")
+                continue
             if status == 101 or status >= 200:
                 break
         else:
