@@ -71,6 +71,7 @@ class TrafficStore:
                 "CREATE INDEX IF NOT EXISTS idx_traffic_captured_at "
                 "ON traffic(captured_at DESC)"
             )
+            connection.commit()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0)
@@ -120,6 +121,7 @@ class TrafficStore:
                 """,
                 (self.max_records,),
             )
+            connection.commit()
             return int(cursor.lastrowid)
 
     def list(self, limit: int = 100, offset: int = 0) -> list[TrafficRecord]:
