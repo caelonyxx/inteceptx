@@ -225,7 +225,7 @@ class MainWindow(QMainWindow):
         body.setPlaceholderText("Request body")
         response_view.setReadOnly(True)
         diff_view.setReadOnly(True)
-        previous_response = {"text": ""}
+        response_state = {"previous": "", "current": ""}
         status = QLabel("Scope is deny-by-default. Authorize an exact host and port before sending.")
         actions = QHBoxLayout()
         authorize, send, compare = (
@@ -250,7 +250,8 @@ class MainWindow(QMainWindow):
             rendered = response.to_text()
             response_view.setPlainText(rendered)
             status.setText(f"Received HTTP {response.status} · {len(response.body)} response bytes")
-            previous_response["text"] = rendered
+            response_state["previous"] = response_state["current"]
+            response_state["current"] = rendered
             send.setEnabled(True)
 
         def send_request() -> None:
@@ -282,8 +283,8 @@ class MainWindow(QMainWindow):
                 status.setText(f"Invalid request: {exc}")
 
         def compare_response() -> None:
-            current = response_view.toPlainText()
-            baseline = previous_response["text"]
+            current = response_state["current"]
+            baseline = response_state["previous"]
             if not baseline:
                 diff_view.setPlainText("Send a request to establish a response baseline.")
                 return
