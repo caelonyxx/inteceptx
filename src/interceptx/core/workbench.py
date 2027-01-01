@@ -15,7 +15,7 @@ import struct
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
-_TOKEN = re.compile(r\"[!#$%&'*+.^_`|~0-9A-Za-z-]+\\Z\")
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +32,7 @@ class HttpRequest:
             raise ValueError("invalid request target")
         head = [f"{self.method.upper()} {self.url} HTTP/1.1"]
         for name, value in self.headers:
-            if not name or any(ch in name + value for ch in "\r\n"):
+            if not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ch != "\\t") or ord(ch) == 127 for ch in value):
                 raise ValueError("invalid HTTP header")
             head.append(f"{name}: {value}")
         if not any(name.lower() == "content-length" for name, _ in self.headers):
@@ -69,7 +69,7 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
         raise ValueError("timeout and response limit must be positive")
     if any(name.lower() in {"transfer-encoding", "connection", "proxy-connection"} for name, _ in request.headers):
         raise ValueError("Repeater manages transfer and connection headers")
-    if any(not name or any(ch in name + value for ch in "\r\n") for name, value in request.headers):
+    if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ch != "\\t") or ord(ch) == 127 for ch in value) for name, value in request.headers):
         raise ValueError("invalid HTTP header")
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
