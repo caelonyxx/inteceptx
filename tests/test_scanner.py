@@ -141,3 +141,70 @@ def test_findings_store_restricts_database_and_parent_permissions(tmp_path):
     FindingsStore(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+
+def test_scanner_reconciles_latest_response_and_reopens_findings(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    url = "https://example.test/"
+
+    traffic.add(TrafficRecord("GET", url, 200))
+    first = run_scan(traffic, store)
+    assert first.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("open"))
+
+    traffic.add(TrafficRecord(
+        "GET", url, 200,
+        response_headers=(("Strict-Transport-Security", "max-age=31536000"),),
+    ))
+    second = run_scan(traffic, store)
+    assert second.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("not_observed"))
+
+    traffic.add(TrafficRecord("GET", url, 200))
+    third = run_scan(traffic, store)
+    assert third.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("open"))
+
+
+def test_scanner_reads_all_retained_responses_without_loading_bodies(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3", max_records=1200)
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    for index in range(1005):
+        traffic.add(TrafficRecord(
+            "GET",
+            f"https://host-{index}.example/",
+            200,
+            response_headers=(("Content-Type", "application/json"),),
+            response_body=b"x" * 1024,
+        ))
+
+    snapshot_records = list(traffic.iter_scan_records(page_size=128))
+    assert len(snapshot_records) == 1005
+    assert all(record.response_body == b"" for record in snapshot_records)
+
+    result = run_scan(traffic, store, page_size=128)
+    assert result.completed
+    assert result.records_scanned == 1005
+    assert result.findings_observed == 1005
+
+
+def test_scanner_cancellation_leaves_findings_unchanged(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    traffic.add(TrafficRecord("GET", "https://example.test/", 200))
+    run_scan(traffic, store)
+    before = store.list()
+    result = run_scan(traffic, store, lambda: True)
+    assert not result.completed
+    assert store.list() == before
