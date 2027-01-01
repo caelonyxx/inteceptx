@@ -157,10 +157,6 @@ class CertificateAuthority:
                 x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()),
                 critical=False,
             )
-            .add_extension(
-                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_certificate.public_key()),
-                critical=False,
-            )
             .sign(ca_key, hashes.SHA256())
         )
 
