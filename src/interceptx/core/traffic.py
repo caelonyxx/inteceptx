@@ -54,10 +54,18 @@ def _redact_url(url: str) -> str:
 
 def _redact_json(value):
     if isinstance(value, dict):
-        return {key: _REDACTED if _SENSITIVE_NAME.search(key) else _redact_json(item)
-                for key, item in value.items()}
+        return {
+            key: (
+                _REDACTED
+                if _SENSITIVE_NAME.search(key)
+                else _redact_json(item)
+            )
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [_redact_json(item) for item in value]
+    if isinstance(value, str) and _SECRET_TEXT.search(value):
+        return _REDACTED
     return value
 
 
