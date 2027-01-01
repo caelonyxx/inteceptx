@@ -225,6 +225,7 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         mode = QComboBox()
+        mode.setObjectName("decoderMode")
         mode.addItems(["base64", "base64url", "hex", "url", "html", "jwt"])
         source, result = QPlainTextEdit(), QPlainTextEdit()
         source.setPlaceholderText("Paste text, encoded data, or a JWT")
@@ -232,6 +233,7 @@ class MainWindow(QMainWindow):
         note = QLabel("JWT decoding displays the payload only; it does not verify the signature.")
         actions = QHBoxLayout()
         decode, encode, clear = QPushButton("Decode"), QPushButton("Encode"), QPushButton("Clear")
+        encode.setObjectName("decoderEncodeButton")
 
         def update_mode() -> None:
             is_jwt = mode.currentText() == "jwt"
@@ -279,6 +281,7 @@ class MainWindow(QMainWindow):
         result = QPlainTextEdit()
         result.setReadOnly(True)
         summary = QLabel("Paste two messages and compare them.")
+        summary.setObjectName("comparerSummary")
         actions = QHBoxLayout()
         compare, swap, clear = QPushButton("Compare"), QPushButton("Swap sides"), QPushButton("Clear")
 
