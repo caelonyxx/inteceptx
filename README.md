@@ -2,14 +2,14 @@
 
 A Python desktop workbench for HTTP/S interception and authorized web application security testing.
 
-> **Development status:** Stage 2 is in progress. Implemented foundations include the desktop shell, validated configuration, rotating logging, encrypted local testing CA manager, scope-checked HTTP forwarding, loopback-only CONNECT tunnelling, and a bounded SQLite traffic store with sensitive-header redaction. TLS decryption/interception and live proxy-to-history integration are not implemented yet. Navigation entries remain explicitly marked as planned rather than represented as working features.
+> **Development status:** Stage 2 is in progress. Implemented foundations include the desktop shell, validated configuration, rotating logging, encrypted local testing CA manager, scope-checked HTTP forwarding, loopback-only CONNECT tunnelling, and a bounded SQLite traffic store with sensitive-header redaction. Opt-in TLS interception is implemented in the proxy core and is undergoing end-to-end CI qualification. The desktop proxy controls and CA-password workflow are not yet wired into the UI. Navigation entries remain explicitly marked as planned rather than represented as working features.
 
 ## Safety model
 
 - The initial proxy bind address is `127.0.0.1`.
 - Interception is disabled by default.
 - Active testing will require explicit target scope, bounded request rates, cancellation, and operator confirmation.
-- A local testing CA will require explicit user consent before installation or trust.
+- HTTPS interception requires an explicitly created local CA and its password; the CA is never installed into system trust stores automatically.
 - Only systems owned by the operator or covered by explicit authorization may be assessed.
 
 ## Requirements
@@ -60,9 +60,9 @@ tests/           Automated tests
 ## Roadmap
 
 1. Project foundation (implemented; CI qualification in progress)
-2. Proxy and TLS foundation (HTTP forwarding and scoped CONNECT tunnel implemented; TLS interception pending)
+2. Proxy and TLS foundation (HTTP forwarding, scoped CONNECT, opt-in TLS termination, and verified upstream TLS path implemented; CI qualification in progress)
 3. Request/response interception
-4. Persistent traffic history (SQLite storage module implemented; proxy event wiring pending)
+4. Persistent traffic history (SQLite storage, proxy event capture, redaction, and desktop history viewer implemented)
 5. Repeater
 6. Bounded Intruder-style testing
 7. Decoder, encoder, comparer, WebSocket inspection
