@@ -1,4 +1,4 @@
-# InterceptX
+# Intercept
 
 A Python desktop workbench for HTTP/S interception and authorized web application security testing.
 
