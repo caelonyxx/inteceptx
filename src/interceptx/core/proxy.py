@@ -631,8 +631,8 @@ class ProxyServer:
                     status_code=101,
                     request_headers=safe_headers if direction == "send" else (),
                     response_headers=safe_headers if direction == "receive" else (),
-                    request_body=payload if direction == "send" else b"",
-                    response_body=payload if direction == "receive" else b"",
+                    request_body=payload if direction == "send" and opcode == 1 else b"",
+                    response_body=payload if direction == "receive" and opcode == 1 else b"",
                 )
             )
 
