@@ -92,8 +92,13 @@ def send_repeater_request(
     decision = scope.evaluate(request.url)
     if not decision.allowed:
         raise PermissionError(decision.reason)
-    if timeout <= 0 or max_response_bytes <= 0 or max_request_bytes <= 0:
-        raise ValueError("timeout and request/response limits must be positive")
+    if (
+        type(max_response_bytes) is not int
+        or type(max_request_bytes) is not int
+        or max_response_bytes <= 0
+        or max_request_bytes <= 0
+    ):
+        raise ValueError("request/response limits must be positive integers")
     if any(name.lower() in {"transfer-encoding", "connection", "proxy-connection"} for name, _ in request.headers):
         raise ValueError("Repeater manages transfer and connection headers")
     if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value) for name, value in request.headers):
