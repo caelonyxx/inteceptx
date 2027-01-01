@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QCheckBox,
@@ -30,10 +32,40 @@ class RepeaterWorker(QThread):
         super().__init__()
         self.request = request
         self.scope = scope
+        self._cancelled = threading.Event()
+        self._socket_lock = threading.Lock()
+        self._active_socket: socket.socket | None = None
+
+    def _set_active_socket(self, sock: socket.socket | None) -> None:
+        with self._socket_lock:
+            self._active_socket = sock
+            if sock is not None and self._cancelled.is_set():
+                sock.close()
+
+    def request_stop(self) -> None:
+        self._cancelled.set()
+        with self._socket_lock:
+            active_socket = self._active_socket
+        if active_socket is not None:
+            try:
+                active_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            active_socket.close()
 
     def run(self) -> None:
         try:
-            self.completed.emit(send_repeater_request(self.request, self.scope))
+            response = send_repeater_request(
+                self.request,
+                self.scope,
+                timeout=5.0,
+                cancelled=self._cancelled.is_set,
+                on_socket=self._set_active_socket,
+            )
+            if not self._cancelled.is_set():
+                self.completed.emit(response)
+        except InterruptedError:
+            self.failed.emit("Repeater request cancelled.")
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
@@ -94,6 +126,7 @@ class MainWindow(QMainWindow):
         scope_path = (traffic_store.path.with_name("scope.json") if traffic_store else\n                      Path.home() / ".interceptx" / "scope.json")\n        self.scope = ScopeManager.load(scope_path)
         self._repeater_worker: RepeaterWorker | None = None
         self._proxy_worker: ProxyWorker | None = None
+        self._closing = False
         self.proxy_status: QLabel | None = None
         self.proxy_start_button: QPushButton | None = None
         self.proxy_stop_button: QPushButton | None = None
@@ -124,12 +157,32 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Foundation initialized · Proxy stopped · Loopback-only default")
 
     def closeEvent(self, event) -> None:
-        if self._proxy_worker is not None:
+        active = False
+        if self._proxy_worker is not None and self._proxy_worker.isRunning():
             self._proxy_worker.request_stop()
-            self._proxy_worker.wait(5000)
+            active = True
         if self._repeater_worker is not None and self._repeater_worker.isRunning():
-            self._repeater_worker.wait(5000)
+            self._repeater_worker.request_stop()
+            active = True
+        if active:
+            self._closing = True
+            self.setEnabled(False)
+            self.statusBar().showMessage("Cancelling active workers before shutdown…")
+            event.ignore()
+            return
         super().closeEvent(event)
+
+    def _finish_close_if_idle(self) -> None:
+        proxy_running = (
+            self._proxy_worker is not None and self._proxy_worker.isRunning()
+        )
+        repeater_running = (
+            self._repeater_worker is not None and self._repeater_worker.isRunning()
+        )
+        if self._closing and not proxy_running and not repeater_running:
+            self._closing = False
+            QTimer.singleShot(0, self.close)
+
 
     def _on_navigation_changed(self, index: int) -> None:
         if index == NAV_ITEMS.index("HTTP History"):
@@ -455,6 +508,7 @@ class MainWindow(QMainWindow):
             worker.failed.connect(self._proxy_failed)
             worker.stopped.connect(self._proxy_stopped)
             worker.finished.connect(worker.deleteLater)
+            worker.finished.connect(self._finish_close_if_idle)
             worker.start()
             start.setEnabled(False)
             stop.setEnabled(True)
@@ -699,6 +753,7 @@ class MainWindow(QMainWindow):
                 worker.failed.connect(lambda message: (status.setText("Request failed: " + message), send.setEnabled(True)))
                 worker.finished.connect(lambda: setattr(self, "_repeater_worker", None))
                 worker.finished.connect(worker.deleteLater)
+                worker.finished.connect(self._finish_close_if_idle)
                 worker.start()
                 send.setEnabled(False)
                 status.setText("Sending request…")
