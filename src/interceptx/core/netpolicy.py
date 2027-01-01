@@ -34,17 +34,37 @@ _DNS_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
 )
 
 
-def _address_key(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+_NAT64_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
+def _address_key(
+    value: str,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     if "%" in value:
-        raise AddressDenied("Scoped IPv6 literals are not supported")
+        raise AddressDenied("Scoped IPv6 destinations are not supported")
     try:
         address = ipaddress.ip_address(value)
     except ValueError as exc:
         raise AddressDenied(f"Resolver returned an invalid address: {value!r}") from exc
-    return address.ipv4_mapped or address if isinstance(address, ipaddress.IPv6Address) else address
+    if isinstance(address, ipaddress.IPv6Address):
+        if (
+            address.sixtofour is not None
+            or address.teredo is not None
+            or any(address in prefix for prefix in _NAT64_PREFIXES)
+        ):
+            raise AddressDenied("IPv4-embedded IPv6 transition destinations are blocked")
+        return address.ipv4_mapped or address
+    return address
 
 
-def _permitted(address_text: str, allow_private: bool) -> bool:
+def _permitted(
+    address_text: str,
+    allow_private: bool,
+    allowed_private_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+) -> bool:
     address = _address_key(address_text)
     if (
         address.is_multicast
@@ -53,19 +73,42 @@ def _permitted(address_text: str, allow_private: bool) -> bool:
         or address.is_reserved
     ):
         return False
-    if address.is_loopback:
-        return allow_private
-    if isinstance(address, ipaddress.IPv4Address):
-        private_networks = (
-            ipaddress.ip_network("10.0.0.0/8"),
-            ipaddress.ip_network("172.16.0.0/12"),
-            ipaddress.ip_network("192.168.0.0/16"),
+
+    private_bases = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("fc00::/7"),
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("::1/128"),
+    )
+    in_private_space = any(
+        address.version == network.version and address in network
+        for network in private_bases
+    )
+    if in_private_space:
+        if allow_private:
+            return True
+        return any(
+            address.version == network.version and address in network
+            for network in allowed_private_networks
         )
-    else:
-        private_networks = (ipaddress.ip_network("fc00::/7"),)
-    if any(address in network for network in private_networks):
-        return allow_private
     return address.is_global
+
+
+def _normalize_allowed_networks(
+    networks: tuple[str, ...] | list[str],
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    normalized = []
+    for value in networks:
+        if not isinstance(value, str):
+            raise AddressDenied("Private network policy contains a non-string CIDR")
+        try:
+            network = ipaddress.ip_network(value, strict=False)
+        except ValueError as exc:
+            raise AddressDenied(f"Invalid authorized private CIDR: {value}") from exc
+        normalized.append(network)
+    return tuple(normalized)
 
 
 def _validate_records(
@@ -73,6 +116,7 @@ def _validate_records(
     *,
     host: str,
     allow_private: bool,
+    allowed_private_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (),
 ) -> list[ResolvedAddress]:
     validated: list[ResolvedAddress] = []
     denied: list[str] = []
@@ -86,7 +130,7 @@ def _validate_records(
             continue
         address_text = str(sockaddr[0])
         try:
-            permitted = _permitted(address_text, allow_private)
+            permitted = _permitted(address_text, allow_private, allowed_private_networks)
         except AddressDenied:
             permitted = False
         if not permitted:
@@ -158,10 +202,23 @@ async def _resolve_records_async(host: str, port: int, timeout: float) -> list[t
         raise OSError(f"DNS resolution failed for {host}: {exc}") from exc
 
 
-def resolve(host: str, port: int, allow_private: bool = False, *, timeout: float = 5.0) -> list[str]:
+def resolve(
+    host: str,
+    port: int,
+    allow_private: bool = False,
+    *,
+    timeout: float = 5.0,
+    allowed_private_networks: tuple[str, ...] | list[str] = (),
+) -> list[str]:
     """Resolve and validate all DNS answers (synchronous compatibility API)."""
     records = _resolve_records(host, port, timeout)
-    addresses = _validate_records(records, host=host, allow_private=allow_private)
+    networks = _normalize_allowed_networks(allowed_private_networks)
+    addresses = _validate_records(
+        records,
+        host=host,
+        allow_private=allow_private,
+        allowed_private_networks=networks,
+    )
     return list(dict.fromkeys(item.address for item in addresses))
 
 
@@ -170,12 +227,19 @@ def connect_socket(
     port: int,
     *,
     allow_private: bool = False,
+    allowed_private_networks: tuple[str, ...] | list[str] = (),
     timeout: float = 10.0,
 ) -> socket.socket:
     """Connect to one validated sockaddr without performing a second DNS lookup."""
     deadline = time.monotonic() + timeout
     records = _resolve_records(host, port, timeout)
-    candidates = _validate_records(records, host=host, allow_private=allow_private)
+    networks = _normalize_allowed_networks(allowed_private_networks)
+    candidates = _validate_records(
+        records,
+        host=host,
+        allow_private=allow_private,
+        allowed_private_networks=networks,
+    )
     last_error: OSError | None = None
 
     for candidate in candidates:
@@ -200,6 +264,7 @@ async def open_connection(
     port: int,
     *,
     allow_private: bool = False,
+    allowed_private_networks: tuple[str, ...] | list[str] = (),
     timeout: float = 10.0,
     ssl_context=None,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -209,7 +274,13 @@ async def open_connection(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     records = await _resolve_records_async(host, port, timeout)
-    candidates = _validate_records(records, host=host, allow_private=allow_private)
+    networks = _normalize_allowed_networks(allowed_private_networks)
+    candidates = _validate_records(
+        records,
+        host=host,
+        allow_private=allow_private,
+        allowed_private_networks=networks,
+    )
     last_error: BaseException | None = None
 
     for candidate in candidates:
