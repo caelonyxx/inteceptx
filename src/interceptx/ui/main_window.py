@@ -86,8 +86,10 @@ class ProxyWorker(QThread):
         self.port = port
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event: asyncio.Event | None = None
+        self._stop_requested = threading.Event()
 
     def request_stop(self) -> None:
+        self._stop_requested.set()
         if self._loop is not None and self._stop_event is not None:
             self._loop.call_soon_threadsafe(self._stop_event.set)
 
@@ -100,6 +102,8 @@ class ProxyWorker(QThread):
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
+        if self._stop_requested.is_set():
+            self._stop_event.set()
         proxy = ProxyServer(self.scope, host=self.host, port=self.port,
                             traffic_store=self.traffic_store)
         try:
@@ -507,8 +511,9 @@ class MainWindow(QMainWindow):
             worker.listening.connect(self._proxy_listening)
             worker.failed.connect(self._proxy_failed)
             worker.stopped.connect(self._proxy_stopped)
+            worker.finished.connect(lambda: setattr(self, "_proxy_worker", None))
+            worker.finished.connect(self._proxy_worker_finished)
             worker.finished.connect(worker.deleteLater)
-            worker.finished.connect(self._finish_close_if_idle)
             worker.start()
             start.setEnabled(False)
             stop.setEnabled(True)
@@ -546,20 +551,19 @@ class MainWindow(QMainWindow):
     def _proxy_failed(self, message: str) -> None:
         if self.proxy_status is not None:
             self.proxy_status.setText("Proxy error: " + message)
-        self._proxy_worker = None
-        if self.proxy_start_button is not None:
-            self.proxy_start_button.setEnabled(True)
         if self.proxy_stop_button is not None:
             self.proxy_stop_button.setEnabled(False)
 
     def _proxy_stopped(self) -> None:
-        self._proxy_worker = None
         if self.proxy_status is not None:
             self.proxy_status.setText("Stopped · listener is loopback-only")
-        if self.proxy_start_button is not None:
-            self.proxy_start_button.setEnabled(True)
         if self.proxy_stop_button is not None:
             self.proxy_stop_button.setEnabled(False)
+
+    def _proxy_worker_finished(self) -> None:
+        if self.proxy_start_button is not None:
+            self.proxy_start_button.setEnabled(True)
+        self._finish_close_if_idle()
 
     def _scope_page(self) -> QWidget:
         page = QWidget()
