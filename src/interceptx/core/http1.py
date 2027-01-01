@@ -17,7 +17,7 @@ class FramingError(Exception):
 
 async def read_block(reader: asyncio.StreamReader, limit: int, timeout: float) -> bytes:
     try:
-        block = await asyncio.wait_for(reader.readuntil(b"\\r\\n\\r\\n"), timeout)
+        block = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
     except asyncio.LimitOverrunError:
         raise FramingError(431, "Header Fields Too Large") from None
     if len(block) > limit:
@@ -31,7 +31,7 @@ def parse_headers(lines: list[bytes]) -> Headers:
     headers: Headers = []
     for line in lines:
         name, separator, value = line.partition(b":")
-        value = value.strip(b" \\t")
+        value = value.strip(b" \t")
         if not separator or not TOKEN.fullmatch(name) or any(
             byte < 32 and byte != 9 or byte == 127 for byte in value
         ):
@@ -67,7 +67,7 @@ def framing(headers: Headers) -> tuple[bool, int | None]:
 
 async def _line(reader: asyncio.StreamReader, timeout: float) -> bytes:
     try:
-        line = await asyncio.wait_for(reader.readuntil(b"\\r\\n"), timeout)
+        line = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
     except asyncio.LimitOverrunError:
         raise FramingError(400, "Chunk Line Too Long") from None
     if len(line) > 8192:
@@ -88,7 +88,7 @@ async def read_chunked(reader: asyncio.StreamReader, limit: int, timeout: float)
         if len(body) + size > limit:
             raise FramingError(413, "Body Too Large")
         body += await asyncio.wait_for(reader.readexactly(size), timeout)
-        if await asyncio.wait_for(reader.readexactly(2), timeout) != b"\\r\\n":
+        if await asyncio.wait_for(reader.readexactly(2), timeout) != b"\r\n":
             raise FramingError(400, "Invalid Chunk Terminator")
     for _ in range(MAX_HEADERS):
         trailer = await _line(reader, timeout)
@@ -105,8 +105,8 @@ async def read_response(
     """Read the final response: (status, status_line, headers, decoded_body)."""
     for _ in range(10):
         head = await read_block(reader, max_header, timeout)
-        lines = head[:-4].split(b"\\r\\n")
-        match = re.fullmatch(rb"HTTP/1\\.[01] ([0-9]{3})(?: [^\\r\\n\\x00]*)?", lines[0])
+        lines = head[:-4].split(b"\r\n")
+        match = re.fullmatch(rb"HTTP/1\.[01] ([0-9]{3})(?: [^\r\n\x00]*)?", lines[0])
         if not match:
             raise FramingError(502, "Malformed Status Line")
         status = int(match[1])
