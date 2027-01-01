@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 from interceptx import __version__
 from interceptx.core.config import load_config
 from interceptx.core.logging_setup import configure_logging
+from interceptx.core.traffic import TrafficStore
 from interceptx.ui.main_window import MainWindow
 
 
@@ -32,7 +33,7 @@ def main() -> int:
         "QTextBrowser { background: #1c212b; border: 1px solid #303846; padding: 14px; }"
         "QStatusBar { background: #11141a; color: #aab4c3; }"
     )
-    window = MainWindow()
+    window = MainWindow(TrafficStore(data_root / "traffic.sqlite3"))
     window.show()
     return app.exec()
 
