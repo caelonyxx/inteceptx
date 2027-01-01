@@ -330,7 +330,7 @@ class ProxyServer:
             raise ProxyError("403 Destination Outside Configured Scope")
 
         if self.intercept_https:
-            client_writer.write(b"HTTP/1.1 200 Connection Established\\r\\n\\r\\n")
+            client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
             await self._intercept_tls(host, client_reader, client_writer)
             return
@@ -340,7 +340,7 @@ class ProxyServer:
         )
         self._active_writers.add(upstream_writer)
         try:
-            client_writer.write(b"HTTP/1.1 200 Connection Established\\r\\n\\r\\n")
+            client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
             try:
                 await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
