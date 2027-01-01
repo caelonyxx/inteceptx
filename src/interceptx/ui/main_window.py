@@ -1,19 +1,36 @@
 """Desktop workbench with a searchable persisted HTTP history view."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
     QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
-from interceptx.core.workbench import compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame
+from interceptx.core.scope import ScopeManager, ScopeRule
+from interceptx.core.workbench import HttpRequest, compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame, send_repeater_request
 
 NAV_ITEMS = (
     "Dashboard", "Proxy", "HTTP History", "Repeater", "Intruder", "WebSocket",
     "Decoder", "Comparer", "Scanner", "Scope", "Reports", "Settings",
 )
+
+
+class RepeaterWorker(QThread):
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, request: HttpRequest, scope: ScopeManager) -> None:
+        super().__init__()
+        self.request = request
+        self.scope = scope
+
+    def run(self) -> None:
+        try:
+            self.completed.emit(send_repeater_request(self.request, self.scope))
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
 class MainWindow(QMainWindow):
@@ -22,6 +39,8 @@ class MainWindow(QMainWindow):
     def __init__(self, traffic_store: TrafficStore | None = None) -> None:
         super().__init__()
         self.traffic_store = traffic_store
+        self.scope = ScopeManager()
+        self._repeater_worker: RepeaterWorker | None = None
         self.setWindowTitle("InterceptX — Web Security Workbench")
         self.resize(1440, 900)
         self.setMinimumSize(980, 640)
@@ -192,42 +211,99 @@ class MainWindow(QMainWindow):
         layout.addWidget(result, 1)
         return page
 
-    @staticmethod
-    def _repeater_page() -> QWidget:
+
+    def _repeater_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         method, target = QComboBox(), QLineEdit()
         method.addItems(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
-        target.setPlaceholderText("Request target, e.g. /api/resource")
-        headers, body, result = QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
-        headers.setPlaceholderText("Host: example.test")
+        target.setPlaceholderText("Absolute URL, e.g. https://example.test/api")
+        headers, body, response_view, diff_view = (
+            QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
+        )
+        headers.setPlaceholderText("Accept: application/json")
         body.setPlaceholderText("Request body")
-        result.setReadOnly(True)
-        button = QPushButton("Build request preview")
-        def build() -> None:
+        response_view.setReadOnly(True)
+        diff_view.setReadOnly(True)
+        previous_response = {"text": ""}
+        status = QLabel("Scope is deny-by-default. Authorize an exact host and port before sending.")
+        actions = QHBoxLayout()
+        authorize, send, compare = (
+            QPushButton("Authorize target"), QPushButton("Send request"), QPushButton("Compare response")
+        )
+        send.setEnabled(False)
+
+        def authorize_target() -> None:
+            from urllib.parse import urlsplit
             try:
-                from interceptx.core.workbench import HttpRequest
-                parsed = []
+                parsed = urlsplit(target.text().strip())
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    raise ValueError("Enter an absolute HTTP or HTTPS URL")
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                self.scope.add_rule(ScopeRule(parsed.hostname, frozenset({port})))
+                status.setText(f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action).")
+                send.setEnabled(True)
+            except (ValueError, UnicodeError) as exc:
+                status.setText(f"Cannot authorize target: {exc}")
+
+        def show_response(response) -> None:
+            rendered = response.to_text()
+            response_view.setPlainText(rendered)
+            status.setText(f"Received HTTP {response.status} · {len(response.body)} response bytes")
+            previous_response["text"] = rendered
+            send.setEnabled(True)
+
+        def send_request() -> None:
+            try:
+                parsed_headers = []
                 for line in headers.toPlainText().splitlines():
+                    if not line.strip():
+                        continue
                     if ":" not in line:
                         raise ValueError("Each header must contain a colon")
                     name, value = line.split(":", 1)
-                    parsed.append((name.strip(), value.strip()))
-                request = HttpRequest(method.currentText(), target.text(),
-                                      tuple(parsed), body.toPlainText().encode())
-                result.setPlainText(request.to_bytes().decode("latin-1"))
+                    parsed_headers.append((name.strip(), value.strip()))
+                request = HttpRequest(
+                    method.currentText(), target.text().strip(),
+                    tuple(parsed_headers), body.toPlainText().encode("utf-8"),
+                )
+                if self._repeater_worker is not None and self._repeater_worker.isRunning():
+                    status.setText("A Repeater request is already running.")
+                    return
+                worker = RepeaterWorker(request, self.scope)
+                self._repeater_worker = worker
+                worker.completed.connect(show_response)
+                worker.failed.connect(lambda message: (status.setText("Request failed: " + message), send.setEnabled(True)))
+                worker.finished.connect(worker.deleteLater)
+                worker.start()
+                send.setEnabled(False)
+                status.setText("Sending request…")
             except (ValueError, UnicodeError) as exc:
-                result.setPlainText("Error: " + str(exc))
-        button.clicked.connect(build)
+                status.setText(f"Invalid request: {exc}")
+
+        def compare_response() -> None:
+            current = response_view.toPlainText()
+            baseline = previous_response["text"]
+            if not baseline:
+                diff_view.setPlainText("Send a request to establish a response baseline.")
+                return
+            diff_view.setPlainText(compare_text(baseline, current, "Previous response", "Current response"))
+
+        authorize.clicked.connect(authorize_target)
+        send.clicked.connect(send_request)
+        compare.clicked.connect(compare_response)
         layout.addWidget(method)
         layout.addWidget(target)
-        layout.addWidget(QLabel("Headers"))
+        layout.addWidget(status)
+        layout.addWidget(QLabel("Editable request headers"))
         layout.addWidget(headers, 1)
-        layout.addWidget(QLabel("Body"))
+        layout.addWidget(QLabel("Editable request body"))
         layout.addWidget(body, 1)
-        layout.addWidget(button)
-        layout.addWidget(QLabel("Serialized request preview — not sent"))
-        layout.addWidget(result, 1)
+        layout.addLayout(actions)
+        layout.addWidget(QLabel("Response"))
+        layout.addWidget(response_view, 2)
+        layout.addWidget(QLabel("Response diff (previous vs current)"))
+        layout.addWidget(diff_view, 1)
         return page
 
     @staticmethod
@@ -274,7 +350,7 @@ class MainWindow(QMainWindow):
         if name == "Comparer":
             return MainWindow._comparer_page()
         if name == "Repeater":
-            return MainWindow._repeater_page()
+            return self._repeater_page()
         if name == "WebSocket":
             return MainWindow._websocket_page()
         page = QWidget()
