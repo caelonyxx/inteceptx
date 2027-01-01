@@ -332,7 +332,7 @@ class ProxyServer:
         if self.intercept_https:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
-            await self._intercept_tls(host, client_reader, client_writer)
+            await self._intercept_tls(host, port, client_reader, client_writer)
             return
 
         upstream_reader, upstream_writer = await asyncio.wait_for(
@@ -352,7 +352,7 @@ class ProxyServer:
             self._active_writers.discard(upstream_writer)
 
     async def _intercept_tls(
-        self, host: str, client_reader: asyncio.StreamReader,
+        self, host: str, port: int, client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
     ) -> None:
         """Terminate client TLS with an explicit local CA and relay HTTPS requests."""
@@ -364,6 +364,7 @@ class ProxyServer:
             )
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.set_alpn_protocols(["http/1.1"])
             context.load_cert_chain(
                 str(issued.certificate_path), str(issued.private_key_path), password=self.ca_password
             )
@@ -372,6 +373,9 @@ class ProxyServer:
             client_writer.start_tls(context, ssl_handshake_timeout=self.io_timeout),
             timeout=self.io_timeout + 1,
         )
+        ssl_object = client_writer.get_extra_info("ssl_object")
+        if ssl_object is not None and ssl_object.selected_alpn_protocol() not in {None, "http/1.1"}:
+            raise ProxyError("501 Negotiated HTTP protocol is not supported")
         header = await asyncio.wait_for(
             client_reader.readuntil(_HEADER_END), timeout=self.io_timeout
         )
@@ -381,7 +385,10 @@ class ProxyServer:
         if method == b"CONNECT":
             raise ProxyError("400 Nested CONNECT Is Not Supported")
         if target.startswith(b"/"):
-            target = b"https://" + host.encode("idna") + target
+            authority = host.encode("idna")
+            if port != 443:
+                authority += b":" + str(port).encode("ascii")
+            target = b"https://" + authority + target
         await self._handle_http(
             method, target, version, headers, client_reader, client_writer, scheme="https"
         )
