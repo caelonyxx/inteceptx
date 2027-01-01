@@ -91,12 +91,11 @@ def test_cookie_attributes_are_case_insensitive_and_multiple_cookies_are_checked
     assert all("prefs" in item.evidence for item in cookie_findings)
 
 
-def test_cookie_secure_is_only_reported_for_https():
+def test_cookie_secure_is_reported_even_when_set_over_http():
     findings = analyze_response(
         "http://example.test/", 200, (("Set-Cookie", "session=abc"),)
     )
-    assert "COOKIE-SECURE" not in {item.rule_id for item in findings}
-    assert {"COOKIE-HTTPONLY", "COOKIE-SAMESITE"} <= {
+    assert {"COOKIE-SECURE", "COOKIE-HTTPONLY", "COOKIE-SAMESITE"} <= {
         item.rule_id for item in findings
     }
 
