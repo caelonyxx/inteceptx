@@ -20,7 +20,7 @@ async def _run(directory: Path) -> None:
     server = await asyncio.start_server(origin, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     scope = ScopeManager()
-    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
     store = TrafficStore(directory / "traffic.sqlite3")
     proxy = ProxyServer(scope, port=0, traffic_store=store)
     try:
