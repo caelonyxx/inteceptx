@@ -90,3 +90,42 @@ def test_upstream_response_maps_truncated_content_length_to_bad_gateway():
             _reader(data), b"GET", max_header=4096, max_body=4096, timeout=1.0
         ))
     assert error.value.status == 502
+
+
+
+@pytest.mark.parametrize(
+    "status_headers",
+    [
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\n"
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+            b"Content-Length: 1\r\n\r\n"
+        ),
+    ],
+)
+def test_head_response_rejects_ambiguous_framing(status_headers):
+    with pytest.raises(FramingError) as error:
+        asyncio.run(read_response(
+            _reader(status_headers),
+            b"HEAD",
+            max_header=4096,
+            max_body=4096,
+            timeout=1.0,
+        ))
+    assert error.value.status == 502
+
+
+def test_304_response_preserves_valid_content_length_without_reading_body():
+    data = b"HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n"
+    status, line, headers, body = asyncio.run(read_response(
+        _reader(data),
+        b"GET",
+        max_header=4096,
+        max_body=4096,
+        timeout=1.0,
+    ))
+    assert status == 304
+    assert (b"Content-Length", b"12") in headers
+    assert body == b""
