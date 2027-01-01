@@ -344,8 +344,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(result, 1)
         return page
 
-    @staticmethod
-    def _make_page(name: str) -> QWidget:
+    def _make_page(self, name: str) -> QWidget:
         if name == "Decoder":
             return MainWindow._decoder_page()
         if name == "Comparer":
