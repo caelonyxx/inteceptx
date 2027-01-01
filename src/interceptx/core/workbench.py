@@ -10,9 +10,12 @@ import difflib
 import html
 import http.client
 import ssl
+import socket
 import json
 import re
 import struct
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 from interceptx.core.netpolicy import connect_socket
@@ -62,7 +65,16 @@ class HttpResponse:
         return "\r\n".join(head) + "\r\n\r\n" + self.body.decode("utf-8", errors="replace")
 
 
-def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000, max_request_bytes: int = 10_000_000) -> HttpResponse:
+def send_repeater_request(
+    request: HttpRequest,
+    scope,
+    *,
+    timeout: float = 15.0,
+    max_response_bytes: int = 10_000_000,
+    max_request_bytes: int = 10_000_000,
+    cancelled: Callable[[], bool] | None = None,
+    on_socket: Callable[[ssl.SSLSocket | socket.socket | None], None] | None = None,
+) -> HttpResponse:
     """Send one HTTP(S) request only after an explicit ScopeManager allow decision."""
     parsed = urlsplit(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -78,6 +90,11 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
         raise ValueError("Repeater manages transfer and connection headers")
     if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value) for name, value in request.headers):
         raise ValueError("invalid HTTP header")
+    lowered_names = [name.lower() for name, _ in request.headers]
+    if len(lowered_names) != len(set(lowered_names)):
+        raise ValueError("duplicate HTTP header names are not permitted")
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Repeater request cancelled")
     if len(request.body) > max_request_bytes:
         raise ValueError("request exceeds configured size limit")
     _check_content_length(request.headers, request.body)
@@ -96,33 +113,48 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
         allowed_private_networks=decision.private_networks,
         timeout=timeout,
     )
+    if on_socket is not None:
+        on_socket(pinned_socket)
+    connection = None
     try:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         if parsed.scheme == "https":
-            try:
-                pinned_socket = ssl.create_default_context().wrap_socket(
-                    pinned_socket, server_hostname=decision.host or host
-                )
-            except Exception:
-                pinned_socket.close()
-                raise
+            pinned_socket = ssl.create_default_context().wrap_socket(
+                pinned_socket, server_hostname=decision.host or host
+            )
+            if on_socket is not None:
+                on_socket(pinned_socket)
         connection = http.client.HTTPConnection(host, port, timeout=timeout)
         connection.sock = pinned_socket
-    except Exception:
-        pinned_socket.close()
-        raise
-    try:
+        headers = {name: value for name, value in request.headers}
+        host_header = next(
+            (value for name, value in request.headers if name.lower() == "host"),
+            parsed.netloc,
+        )
         headers = {name: value for name, value in request.headers}
         if not any(name.lower() == "host" for name in headers):
-            headers["Host"] = parsed.netloc
+            headers["Host"] = host_header
         headers["Connection"] = "close"
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         connection.request(request.method.upper(), path, body=request.body, headers=headers)
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         response = connection.getresponse()
         body = response.read(max_response_bytes + 1)
         if len(body) > max_response_bytes:
             raise ValueError("response exceeds configured size limit")
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         return HttpResponse(response.status, response.reason, tuple(response.getheaders()), body)
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
+        else:
+            pinned_socket.close()
+        if on_socket is not None:
+            on_socket(None)
 
 def decode_value(value: str, encoding: str) -> str:
     """Decode supported text encodings; JWT payloads are decoded, never verified."""
