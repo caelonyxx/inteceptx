@@ -66,10 +66,11 @@ tests/           Automated tests
 5. Decoder/encoder transforms and Comparer unified diff (implemented)
 6. WebSocket frame encode/decode primitives and desktop utility page (implemented; live WebSocket proxy inspection pending)
 7. Bounded Intruder-style testing
-8. Passive response analysis and findings triage (implemented; rule coverage and false-positive qualification ongoing)\n9. Opt-in controlled active checks
-9. Plugin API
-10. Security and regression qualification
-11. Windows packaging and release
+8. Passive response analysis and findings triage (implemented; rule coverage and false-positive qualification ongoing)
+9. Opt-in controlled active checks
+10. Plugin API
+11. Security and regression qualification
+12. Windows packaging and release
 
 The detailed engineering directive supplied for this project is the acceptance specification.
 
