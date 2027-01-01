@@ -199,6 +199,8 @@ class ProxyServer:
                     raise ProxyError("400 Incomplete Request Header") from None
                 return
             if method == b"CONNECT":
+                if scheme == "https":
+                    raise ProxyError("400 Nested CONNECT Is Not Supported")
                 await self._handle_connect(target, reader, writer, headers)
                 return
             keep_alive = await self._handle_http(
@@ -555,14 +557,21 @@ class ProxyServer:
         client_writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
     ) -> None:
-        if self._request_body_length(headers):
+        try:
+            is_chunked, body_length = framing(headers)
+        except FramingError as exc:
+            raise ProxyError(f"{exc.status} {exc.reason}") from None
+        if is_chunked or body_length not in (None, 0):
             raise ProxyError("400 CONNECT Request Body Not Supported")
         try:
             authority = target.decode("ascii")
             parsed = urlsplit("//" + authority)
             host = parsed.hostname
             port = parsed.port
-            if not host or not port or parsed.username is not None or parsed.path:
+            if (
+                not host or not port or parsed.username is not None
+                or parsed.password is not None or parsed.path or parsed.query or parsed.fragment
+            ):
                 raise ValueError
         except (UnicodeError, ValueError):
             raise ProxyError("400 Invalid CONNECT Authority") from None
