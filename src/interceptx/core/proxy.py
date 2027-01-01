@@ -1,8 +1,7 @@
 """Bounded, loopback-only HTTP proxy with scope-checked CONNECT tunneling.
 
-HTTP/1.1 requests are forwarded one per client connection. HTTPS CONNECT is
-tunneled without TLS decryption in this stage; TLS interception is a separate,
-explicitly consented feature planned for the next stage.
+HTTP/1.1 requests are forwarded one per client connection. HTTPS interception
+is opt-in and requires an explicitly initialized local testing CA.
 """
 
 from __future__ import annotations
@@ -74,6 +73,7 @@ class ProxyServer:
         self._semaphore = asyncio.Semaphore(max_connections)
         self._server: asyncio.AbstractServer | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
+        self._tls_contexts: dict[str, ssl.SSLContext] = {}
 
     @property
     def is_running(self) -> bool:
@@ -329,20 +329,23 @@ class ProxyServer:
         if not decision.allowed:
             raise ProxyError("403 Destination Outside Configured Scope")
 
+        if self.intercept_https:
+            client_writer.write(b"HTTP/1.1 200 Connection Established\\r\\n\\r\\n")
+            await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
+            await self._intercept_tls(host, client_reader, client_writer)
+            return
+
         upstream_reader, upstream_writer = await asyncio.wait_for(
             asyncio.open_connection(host, port), timeout=self.connect_timeout
         )
         self._active_writers.add(upstream_writer)
         try:
-            client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            client_writer.write(b"HTTP/1.1 200 Connection Established\\r\\n\\r\\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
-            if self.intercept_https:
-                await self._intercept_tls(host, client_reader, client_writer)
-            else:
-                try:
-                    await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
-                except asyncio.TimeoutError:
-                    pass
+            try:
+                await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
+            except asyncio.TimeoutError:
+                pass
         finally:
             upstream_writer.close()
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
@@ -354,14 +357,17 @@ class ProxyServer:
     ) -> None:
         """Terminate client TLS with an explicit local CA and relay HTTPS requests."""
         assert self.certificate_authority is not None and self.ca_password is not None
-        issued = await asyncio.to_thread(
-            self.certificate_authority.issue_host_certificate, host, self.ca_password
-        )
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(
-            str(issued.certificate_path), str(issued.private_key_path), password=self.ca_password
-        )
+        context = self._tls_contexts.get(host)
+        if context is None:
+            issued = await asyncio.to_thread(
+                self.certificate_authority.issue_host_certificate, host, self.ca_password
+            )
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(
+                str(issued.certificate_path), str(issued.private_key_path), password=self.ca_password
+            )
+            self._tls_contexts[host] = context
         await asyncio.wait_for(
             client_writer.start_tls(context, ssl_handshake_timeout=self.io_timeout),
             timeout=self.io_timeout + 1,
