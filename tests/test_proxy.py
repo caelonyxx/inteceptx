@@ -184,8 +184,8 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
         try:
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
-                f"GET http://127.0.0.1:{origin_port}/private HTTP/1.1\\r\\n"
-                "Authorization: Bearer top-secret\\r\\n\\r\\n".encode("ascii")
+                f"GET http://127.0.0.1:{origin_port}/private HTTP/1.1\r\n"
+                "Authorization: Bearer top-secret\r\n\r\n".encode("ascii")
             )
             await writer.drain()
             response = await reader.read()
