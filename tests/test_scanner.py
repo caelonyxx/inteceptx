@@ -128,3 +128,16 @@ def test_scanner_skips_exchange_without_response_status():
 
 def test_scanner_rejects_malformed_url():
     assert analyze_response("https://[invalid/", 200, HTML) == []
+
+
+def test_findings_store_restricts_database_and_parent_permissions(tmp_path):
+    import os
+    import stat
+    import pytest
+
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are not available on Windows")
+    path = tmp_path / "private" / "findings.sqlite3"
+    FindingsStore(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
