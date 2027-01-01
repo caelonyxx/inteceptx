@@ -16,8 +16,11 @@ def main() -> int:
     entries: list[str] = []
     for path in sorted(bundle.rglob("*")):
         if path.is_file():
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            entries.append(f"{digest}  {path.relative_to(dist).as_posix()}")
+            hasher = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+            entries.append(f"{hasher.hexdigest()}  {path.relative_to(dist).as_posix()}")
 
     if not entries:
         raise SystemExit("The PyInstaller bundle contains no files")
