@@ -2,7 +2,7 @@
 
 A Python desktop workbench for HTTP/S interception and authorized web application security testing.
 
-> **Development status:** Stage 1 foundation is implemented; Stage 2 is in progress. The desktop shell, validated configuration, rotating logging, and encrypted local testing CA manager are implemented. The HTTP proxy, CONNECT tunneling, TLS interception, traffic database, and security tools are not implemented yet. Navigation entries are intentionally marked as planned rather than represented as working features.
+> **Development status:** Stage 2 is in progress. Implemented foundations include the desktop shell, validated configuration, rotating logging, encrypted local testing CA manager, scope-checked HTTP forwarding, loopback-only CONNECT tunnelling, and a bounded SQLite traffic store with sensitive-header redaction. TLS decryption/interception and live proxy-to-history integration are not implemented yet. Navigation entries remain explicitly marked as planned rather than represented as working features.
 
 ## Safety model
 
@@ -60,9 +60,9 @@ tests/           Automated tests
 ## Roadmap
 
 1. Project foundation (implemented; CI qualification in progress)
-2. Proxy and TLS foundation (local CA generation implemented; proxy engine pending)
+2. Proxy and TLS foundation (HTTP forwarding and scoped CONNECT tunnel implemented; TLS interception pending)
 3. Request/response interception
-4. Persistent traffic history
+4. Persistent traffic history (SQLite storage module implemented; proxy event wiring pending)
 5. Repeater
 6. Bounded Intruder-style testing
 7. Decoder, encoder, comparer, WebSocket inspection
