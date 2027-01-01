@@ -328,3 +328,36 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
             await origin_server.wait_closed()
 
     asyncio.run(scenario())
+
+
+
+def test_proxy_stop_closes_active_and_semaphore_waiting_clients():
+    async def scenario():
+        proxy = ProxyServer(
+            ScopeManager(),
+            port=0,
+            max_connections=1,
+            io_timeout=60,
+        )
+        host, port = await proxy.start()
+        first_reader, first_writer = await asyncio.open_connection(host, port)
+        second_reader, second_writer = await asyncio.open_connection(host, port)
+        try:
+            await asyncio.sleep(0.05)
+            assert len(proxy._client_tasks) == 2
+            await proxy.stop()
+            assert await asyncio.wait_for(first_reader.read(), 2) == b""
+            assert await asyncio.wait_for(second_reader.read(), 2) == b""
+            assert not proxy._client_tasks
+            assert not proxy._active_writers
+        finally:
+            first_writer.close()
+            second_writer.close()
+            await asyncio.gather(
+                first_writer.wait_closed(),
+                second_writer.wait_closed(),
+                return_exceptions=True,
+            )
+            await proxy.stop()
+
+    asyncio.run(scenario())
