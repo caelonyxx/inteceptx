@@ -34,6 +34,40 @@ def test_private_network_requires_explicit_scope_flag(monkeypatch):
     assert netpolicy.resolve("private.test", 443, allow_private=True) == ["10.23.4.5"]
 
 
+def test_private_network_can_be_authorized_by_narrow_cidr(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("10.23.4.5"))
+    assert netpolicy.resolve(
+        "private.test", 443, allowed_private_networks=("10.23.0.0/16",)
+    ) == ["10.23.4.5"]
+    with pytest.raises(netpolicy.AddressDenied):
+        netpolicy.resolve(
+            "private.test", 443, allowed_private_networks=("10.24.0.0/16",)
+        )
+
+
+def test_private_cidr_policy_cannot_authorize_public_or_special_ranges(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _answers("169.254.169.254"))
+    with pytest.raises(netpolicy.AddressDenied):
+        netpolicy.resolve(
+            "metadata.test", 443, allowed_private_networks=("0.0.0.0/0",)
+        )
+
+
+def test_nat64_ipv4_embedded_address_is_rejected(monkeypatch):
+    def resolve(host, port, **kwargs):
+        return [(
+            socket.AF_INET6,
+            socket.SOCK_STREAM,
+            socket.IPPROTO_TCP,
+            "",
+            ("64:ff9b::a9fe:a9fe", port, 0, 0),
+        )]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    with pytest.raises(netpolicy.AddressDenied):
+        netpolicy.resolve("nat64.test", 443, allow_private=True)
+
+
 @pytest.mark.parametrize("address", [
     "0.0.0.0",
     "224.0.0.1",
