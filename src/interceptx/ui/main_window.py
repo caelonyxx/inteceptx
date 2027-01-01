@@ -67,7 +67,10 @@ class RepeaterWorker(QThread):
         except InterruptedError:
             self.failed.emit("Repeater request cancelled.")
         except Exception as exc:
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            if self._cancelled.is_set():
+                self.failed.emit("Repeater request cancelled.")
+            else:
+                self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
 
