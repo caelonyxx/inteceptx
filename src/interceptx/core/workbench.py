@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 from interceptx.core.netpolicy import connect_socket
+from interceptx.core.scope import normalize_host
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 def _check_content_length(headers, body: bytes) -> None:
@@ -97,6 +98,24 @@ def send_repeater_request(
         raise ValueError("Repeater manages transfer and connection headers")
     if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value) for name, value in request.headers):
         raise ValueError("invalid HTTP header")
+    host_headers = [value for name, value in request.headers if name.lower() == "host"]
+    if len(host_headers) > 1:
+        raise ValueError("duplicate Host headers are not permitted")
+    if host_headers:
+        try:
+            authority = urlsplit("//" + host_headers[0])
+            host_port = authority.port or (443 if parsed.scheme == "https" else 80)
+            if (
+                authority.hostname is None
+                or authority.username is not None
+                or authority.password is not None
+                or authority.path or authority.query or authority.fragment
+                or normalize_host(authority.hostname) != decision.host
+                or host_port != (parsed.port or (443 if parsed.scheme == "https" else 80))
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Host header must match the explicitly authorized URL") from None
     lowered_names = [name.lower() for name, _ in request.headers]
     if len(lowered_names) != len(set(lowered_names)):
         raise ValueError("duplicate HTTP header names are not permitted")
@@ -139,13 +158,8 @@ def send_repeater_request(
         connection = http.client.HTTPConnection(host, port, timeout=timeout)
         connection.sock = pinned_socket
         headers = {name: value for name, value in request.headers}
-        host_header = next(
-            (value for name, value in request.headers if name.lower() == "host"),
-            parsed.netloc,
-        )
-        headers = {name: value for name, value in request.headers}
-        if not any(name.lower() == "host" for name in headers):
-            headers["Host"] = host_header
+        # Route authority is always derived from the URL that passed scope.
+        headers["Host"] = parsed.netloc
         headers["Connection"] = "close"
         if cancelled is not None and cancelled():
             raise InterruptedError("Repeater request cancelled")
