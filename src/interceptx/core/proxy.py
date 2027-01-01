@@ -89,7 +89,7 @@ class ProxyServer:
         self.max_header_bytes = max_header_bytes
         self.max_body_bytes = max_body_bytes
         self.max_response_bytes = max_response_bytes
-        self._semaphore = asyncio.Semaphore(max_connections)
+        self.max_connections = max_connections
         self._server: asyncio.AbstractServer | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
         self._client_tasks: set[asyncio.Task] = set()
@@ -161,10 +161,10 @@ class ProxyServer:
         try:
             if self._stopping:
                 return
-            async with self._semaphore:
-                if self._stopping:
-                    return
-                await self._serve_http_session(reader, writer)
+            if len(self._client_tasks) > self.max_connections:
+                await self._send_error(writer, 503, "Proxy Connection Capacity Reached")
+                return
+            await self._serve_http_session(reader, writer)
         except asyncio.LimitOverrunError:
             await self._send_error(writer, 431, "Request Header Fields Too Large")
         except asyncio.IncompleteReadError:
