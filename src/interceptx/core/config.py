@@ -88,12 +88,12 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
         pass
     temporary = target.with_suffix(target.suffix + ".tmp")
     try:
-        with temporary.open("w", encoding="utf-8", newline="\\n") as stream:
+        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
             try:
                 os.chmod(temporary, 0o600)
             except OSError:
                 pass
-            stream.write(json.dumps(asdict(config), indent=2) + "\\n")
+            stream.write(json.dumps(asdict(config), indent=2) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         temporary.replace(target)
