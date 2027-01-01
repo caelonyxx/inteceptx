@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +34,7 @@ class CertificateAuthority:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self._issue_lock = threading.Lock()
 
     @property
     def certificate_path(self) -> Path:
@@ -70,6 +72,8 @@ class CertificateAuthority:
             .not_valid_before(now - timedelta(minutes=5))
             .not_valid_after(now + timedelta(days=3650))
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), critical=False)
             .add_extension(
                 x509.KeyUsage(
                     digital_signature=True,
@@ -104,6 +108,11 @@ class CertificateAuthority:
     def issue_host_certificate(
         self, host: str, password: str, validity_days: int = 30
     ) -> IssuedCertificate:
+        """Reuse a valid leaf certificate or issue one safely."""
+        with self._issue_lock:
+            return self._issue(host, password, validity_days)
+
+    def _issue(self, host: str, password: str, validity_days: int) -> IssuedCertificate:
         """Issue a server certificate for one validated DNS name or IP address."""
         self._validate_password(password)
         if not 1 <= validity_days <= 397:
@@ -131,6 +140,10 @@ class CertificateAuthority:
             .not_valid_after(now + timedelta(days=validity_days))
             .add_extension(x509.SubjectAlternativeName([san]), critical=False)
             .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+                critical=False,
+            )
+            .add_extension(
                 x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
             )
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
@@ -140,6 +153,24 @@ class CertificateAuthority:
         fingerprint = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
         certificate_path = self.directory / f"host-{fingerprint}.pem"
         private_key_path = self.directory / f"host-{fingerprint}-key.pem"
+        try:
+            old = x509.load_pem_x509_certificate(certificate_path.read_bytes())
+            old_key = serialization.load_pem_private_key(
+                private_key_path.read_bytes(), password=password.encode("utf-8")
+            )
+            old.verify_directly_issued_by(ca_certificate)
+            names = old.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            now = datetime.now(timezone.utc)
+            if (
+                list(names) == [san]
+                and old.not_valid_before_utc <= now < old.not_valid_after_utc - timedelta(days=1)
+                and old.public_key().public_numbers() == old_key.public_key().public_numbers()
+            ):
+                return IssuedCertificate(normalized, certificate_path, private_key_path)
+        except Exception:
+            pass
+        certificate_path.unlink(missing_ok=True)
+        private_key_path.unlink(missing_ok=True)
         self._write_private(
             private_key_path,
             leaf_key.private_bytes(
