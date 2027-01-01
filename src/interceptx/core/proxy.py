@@ -311,7 +311,10 @@ class ProxyServer:
             ):
                 raise ValueError
             host = normalize_host(parsed.hostname)
-            port = parsed.port or (443 if scheme == "https" else 80)
+            explicit_port = parsed.port
+            port = explicit_port if explicit_port is not None else (
+                443 if scheme == "https" else 80
+            )
             if not 1 <= port <= 65535:
                 raise ValueError
             return target_text, parsed, host, port
