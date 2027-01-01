@@ -227,25 +227,43 @@ class MainWindow(QMainWindow):
         mode = QComboBox()
         mode.addItems(["base64", "base64url", "hex", "url", "html", "jwt"])
         source, result = QPlainTextEdit(), QPlainTextEdit()
+        source.setPlaceholderText("Paste text, encoded data, or a JWT")
         result.setReadOnly(True)
+        note = QLabel("JWT decoding displays the payload only; it does not verify the signature.")
         actions = QHBoxLayout()
+        decode, encode, clear = QPushButton("Decode"), QPushButton("Encode"), QPushButton("Clear")
+
+        def update_mode() -> None:
+            is_jwt = mode.currentText() == "jwt"
+            encode.setEnabled(not is_jwt)
+            note.setText(
+                "JWT decoding displays the payload only; it does not verify the signature."
+                if is_jwt else
+                "Transforms operate on UTF-8 text. Keep secrets out of shared screenshots and logs."
+            )
+
         def run(operation: str) -> None:
             try:
                 fn = decode_value if operation == "decode" else encode_value
                 result.setPlainText(fn(source.toPlainText(), mode.currentText()))
             except (ValueError, UnicodeError) as exc:
                 result.setPlainText("Error: " + str(exc))
-        decode, encode = QPushButton("Decode"), QPushButton("Encode")
+
         decode.clicked.connect(lambda: run("decode"))
         encode.clicked.connect(lambda: run("encode"))
+        clear.clicked.connect(lambda: (source.clear(), result.clear()))
+        mode.currentTextChanged.connect(update_mode)
         actions.addWidget(mode)
         actions.addWidget(decode)
         actions.addWidget(encode)
+        actions.addWidget(clear)
         layout.addLayout(actions)
+        layout.addWidget(note)
         layout.addWidget(QLabel("Input"))
         layout.addWidget(source, 1)
         layout.addWidget(QLabel("Result"))
         layout.addWidget(result, 1)
+        update_mode()
         return page
 
     @staticmethod
@@ -260,16 +278,44 @@ class MainWindow(QMainWindow):
         panes.addWidget(right)
         result = QPlainTextEdit()
         result.setReadOnly(True)
-        button = QPushButton("Compare")
-        button.clicked.connect(lambda: result.setPlainText(compare_text(
-            left.toPlainText(), right.toPlainText()
-        )))
+        summary = QLabel("Paste two messages and compare them.")
+        actions = QHBoxLayout()
+        compare, swap, clear = QPushButton("Compare"), QPushButton("Swap sides"), QPushButton("Clear")
+
+        def run_compare() -> None:
+            original, modified = left.toPlainText(), right.toPlainText()
+            diff = compare_text(original, modified, "Original", "Modified")
+            result.setPlainText(diff if diff else "No differences.")
+            summary.setText(
+                f"Original: {len(original.splitlines())} lines · "
+                f"Modified: {len(modified.splitlines())} lines · "
+                f"{'Differences found' if diff else 'Identical'}"
+            )
+
+        def swap_sides() -> None:
+            original = left.toPlainText()
+            left.setPlainText(right.toPlainText())
+            right.setPlainText(original)
+            run_compare()
+
+        def clear_all() -> None:
+            left.clear()
+            right.clear()
+            result.clear()
+            summary.setText("Paste two messages and compare them.")
+
+        compare.clicked.connect(run_compare)
+        swap.clicked.connect(swap_sides)
+        clear.clicked.connect(clear_all)
+        actions.addWidget(compare)
+        actions.addWidget(swap)
+        actions.addWidget(clear)
         layout.addWidget(panes, 2)
-        layout.addWidget(button)
+        layout.addLayout(actions)
+        layout.addWidget(summary)
         layout.addWidget(QLabel("Unified diff"))
         layout.addWidget(result, 1)
         return page
-
 
     def _proxy_page(self) -> QWidget:
         page = QWidget()
