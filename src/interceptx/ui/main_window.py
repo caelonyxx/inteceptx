@@ -195,9 +195,15 @@ class MainWindow(QMainWindow):
         repeater_running = (
             self._repeater_worker is not None and self._repeater_worker.isRunning()
         )
-        if self._closing and not proxy_running and not repeater_running:
-            self._closing = False
-            QTimer.singleShot(0, self.close)
+        if not self._closing:
+            return
+        if proxy_running or repeater_running:
+            # QThread.finished can be delivered just before isRunning() flips.
+            # Poll until the native thread has actually stopped before closing.
+            QTimer.singleShot(25, self._finish_close_if_idle)
+            return
+        self._closing = False
+        QTimer.singleShot(0, self.close)
 
 
     def _on_navigation_changed(self, index: int) -> None:
