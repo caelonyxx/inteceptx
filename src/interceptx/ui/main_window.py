@@ -91,7 +91,11 @@ class ProxyWorker(QThread):
     def request_stop(self) -> None:
         self._stop_requested.set()
         if self._loop is not None and self._stop_event is not None:
-            self._loop.call_soon_threadsafe(self._stop_event.set)
+            try:
+                self._loop.call_soon_threadsafe(self._stop_event.set)
+            except RuntimeError:
+                # The event loop may already have started shutting down.
+                pass
 
     def run(self) -> None:
         try:
