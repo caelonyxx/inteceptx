@@ -31,6 +31,7 @@ class Finding:
 
 
 def _header_map(headers: tuple[tuple[str, str], ...]) -> dict[str, str]:
+    """Normalize header names while retaining repeated values."""
     result: dict[str, str] = {}
     for name, value in headers:
         key = name.strip().lower()
@@ -38,17 +39,43 @@ def _header_map(headers: tuple[tuple[str, str], ...]) -> dict[str, str]:
     return result
 
 
-def analyze_response(url: str, status_code: int | None,
-                     headers: tuple[tuple[str, str], ...],
-                     body: bytes = b"") -> list[Finding]:
-    """Return deterministic passive findings for one captured HTTP response."""
+def _is_html_response(headers: dict[str, str]) -> bool:
+    """Only apply document security-header checks to HTML documents."""
+    content_type = headers.get("content-type", "")
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type in {"text/html", "application/xhtml+xml"}
+
+
+def _cookie_attributes(cookie: str) -> tuple[str, set[str]]:
+    """Parse cookie attributes without treating Expires commas as delimiters."""
+    parts = [part.strip() for part in cookie.split(";")]
+    name = parts[0].split("=", 1)[0].strip() or "(unnamed)"
+    attributes = {part.split("=", 1)[0].strip().lower() for part in parts[1:] if part}
+    return name, attributes
+
+
+def analyze_response(
+    url: str,
+    status_code: int | None,
+    headers: tuple[tuple[str, str], ...],
+    body: bytes = b"",
+) -> list[Finding]:
+    """Return deterministic passive findings for one captured HTTP response.
+
+    HTML-only controls are not reported for API, image, CSS, or other non-document
+    responses. The body is intentionally not inspected; these rules are based on
+    response headers and Set-Cookie attributes only.
+    """
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname
+        # Accessing .port validates malformed port values.
+        parsed.port
     except ValueError:
         return []
-    if status_code is None or parsed.scheme not in {"http", "https"} or not hostname:
+    if status_code is None or parsed.scheme.lower() not in {"http", "https"} or not hostname:
         return []
+
     h = _header_map(headers)
     found: list[Finding] = []
 
@@ -57,59 +84,93 @@ def analyze_response(url: str, status_code: int | None,
         fingerprint = hashlib.sha256(
             f"{rule_id}\0{url}\0{evidence}".encode("utf-8", errors="replace")
         ).hexdigest()
-        found.append(Finding(fingerprint, rule_id, title, severity, url,
-                             evidence[:1000], recommendation))
+        found.append(Finding(
+            fingerprint, rule_id, title, severity, url, evidence[:1000], recommendation
+        ))
 
-    if parsed.scheme == "https" and "strict-transport-security" not in h:
-        add("HDR-HSTS", "HTTP Strict Transport Security missing", "medium",
+    if parsed.scheme.lower() == "https" and "strict-transport-security" not in h:
+        add(
+            "HDR-HSTS", "HTTP Strict Transport Security missing", "medium",
             "HTTPS response has no Strict-Transport-Security header.",
-            "Consider enabling HSTS with an appropriate max-age after confirming all subdomains support HTTPS.")
-    if "content-security-policy" not in h:
-        add("HDR-CSP", "Content Security Policy missing", "medium",
-            "Response has no Content-Security-Policy header.",
-            "Define a restrictive Content-Security-Policy suited to the application's resources.")
-    csp = h.get("content-security-policy", "")
-    has_frame_ancestors = bool(re.search(r"(?:^|;)\s*frame-ancestors\b", csp, re.I))
-    if "x-frame-options" not in h and not has_frame_ancestors:
-        add("HDR-FRAME", "Clickjacking protection not declared", "medium",
-            "Neither X-Frame-Options nor a CSP frame-ancestors directive was observed.",
-            "Set CSP frame-ancestors; use X-Frame-Options where legacy client support is needed.")
-    if "x-content-type-options" not in h:
-        add("HDR-NOSNIFF", "MIME sniffing protection missing", "low",
-            "X-Content-Type-Options is absent.",
-            "Set X-Content-Type-Options: nosniff.")
-    if "referrer-policy" not in h:
-        add("HDR-REFERRER", "Referrer-Policy missing", "low",
-            "Response has no Referrer-Policy header.",
-            "Set a deliberate Referrer-Policy, commonly strict-origin-when-cross-origin.")
-    server = h.get("server", "")
-    if re.search(r"\b(?:apache|nginx|iis|tomcat|openssl)\b[^,;\s]*[/ ]\d", server, re.I):
-        add("INFO-SERVER-VERSION", "Server version disclosed", "info", f"Server: {server}",
-            "Avoid exposing unnecessary product and version details in response headers.")
-    if h.get("access-control-allow-origin") == "*" and h.get("access-control-allow-credentials", "").lower() == "true":
-        add("CORS-WILDCARD-CREDENTIALS", "Invalid wildcard CORS credentials combination", "low",
-            "Access-Control-Allow-Origin is * while Access-Control-Allow-Credentials is true.",
-            "Use an explicit trusted origin allowlist; browsers reject wildcard origins for credentialed responses.")
+            "Consider enabling HSTS with an appropriate max-age after confirming all subdomains support HTTPS.",
+        )
 
-    cookie_values = [value for name, value in headers if name.strip().lower() == "set-cookie"]
+    if _is_html_response(h):
+        if "content-security-policy" not in h:
+            add(
+                "HDR-CSP", "Content Security Policy missing", "medium",
+                "HTML response has no Content-Security-Policy header.",
+                "Define a restrictive Content-Security-Policy suited to the application's resources.",
+            )
+        csp = h.get("content-security-policy", "")
+        has_frame_ancestors = bool(
+            re.search(r"(?:^|;)\s*frame-ancestors\b", csp, re.IGNORECASE)
+        )
+        if "x-frame-options" not in h and not has_frame_ancestors:
+            add(
+                "HDR-FRAME", "Clickjacking protection not declared", "medium",
+                "HTML response has neither X-Frame-Options nor a CSP frame-ancestors directive.",
+                "Set CSP frame-ancestors; use X-Frame-Options where legacy client support is needed.",
+            )
+        if "x-content-type-options" not in h:
+            add(
+                "HDR-NOSNIFF", "MIME sniffing protection missing", "low",
+                "HTML response has no X-Content-Type-Options header.",
+                "Set X-Content-Type-Options: nosniff.",
+            )
+        if "referrer-policy" not in h:
+            add(
+                "HDR-REFERRER", "Referrer-Policy missing", "low",
+                "HTML response has no Referrer-Policy header.",
+                "Set a deliberate Referrer-Policy, commonly strict-origin-when-cross-origin.",
+            )
+
+    server = h.get("server", "")
+    if re.search(
+        r"\b(?:apache|nginx|iis|tomcat|openssl)(?:[/ ]|\s)*\d+(?:\.\d+)*",
+        server, re.IGNORECASE,
+    ):
+        add(
+            "INFO-SERVER-VERSION", "Server version disclosed", "info", f"Server: {server}",
+            "Avoid exposing unnecessary product and version details in response headers.",
+        )
+
+    allow_origin = h.get("access-control-allow-origin", "").strip()
+    allow_credentials = h.get("access-control-allow-credentials", "").strip().lower()
+    if allow_origin == "*" and allow_credentials == "true":
+        add(
+            "CORS-WILDCARD-CREDENTIALS",
+            "Invalid wildcard CORS credentials combination",
+            "low",
+            "Access-Control-Allow-Origin is * while Access-Control-Allow-Credentials is true.",
+            "Use an explicit trusted origin allowlist; browsers reject wildcard origins for credentialed responses.",
+        )
+
+    cookie_values = [
+        value for name, value in headers if name.strip().lower() == "set-cookie"
+    ]
     for cookie in cookie_values:
         if not cookie.strip():
             continue
-        name = cookie.split("=", 1)[0].strip() or "(unnamed)"
-        attributes = {part.strip().split("=", 1)[0].lower()
-                      for part in cookie.split(";")[1:]}
-        if parsed.scheme == "https" and "secure" not in attributes:
-            add("COOKIE-SECURE", "Cookie missing Secure attribute", "medium",
+        name, attributes = _cookie_attributes(cookie)
+        if parsed.scheme.lower() == "https" and "secure" not in attributes:
+            add(
+                "COOKIE-SECURE", "Cookie missing Secure attribute", "medium",
                 f"Cookie {name!r} was set over HTTPS without Secure.",
-                "Set Secure on cookies that should only be sent over HTTPS.")
+                "Set Secure on cookies that should only be sent over HTTPS.",
+            )
         if "httponly" not in attributes:
-            add("COOKIE-HTTPONLY", "Cookie missing HttpOnly attribute", "low",
+            add(
+                "COOKIE-HTTPONLY", "Cookie missing HttpOnly attribute", "low",
                 f"Cookie {name!r} has no HttpOnly attribute.",
-                "Set HttpOnly on cookies that do not need to be read by browser JavaScript.")
+                "Set HttpOnly on cookies that do not need to be read by browser JavaScript.",
+            )
         if "samesite" not in attributes:
-            add("COOKIE-SAMESITE", "Cookie missing SameSite attribute", "low",
+            add(
+                "COOKIE-SAMESITE", "Cookie missing SameSite attribute", "low",
                 f"Cookie {name!r} has no SameSite attribute.",
-                "Set an appropriate SameSite policy (Lax or Strict where compatible).")
+                "Set an appropriate SameSite policy (Lax or Strict where compatible).",
+            )
     return found
 
 
