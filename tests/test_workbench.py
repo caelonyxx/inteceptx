@@ -162,3 +162,14 @@ def test_repeater_response_renders_http_status_headers_and_body():
     assert response.to_text() == (
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello"
     )
+
+
+
+@pytest.mark.parametrize("value", ["a", "abc=", "abc===", "ab+c", "ab/c", "ab$-"])
+def test_decoder_rejects_malformed_base64url(value):
+    with pytest.raises(ValueError):
+        decode_value(value, "base64url")
+
+
+def test_comparer_identical_messages_have_empty_diff():
+    assert compare_text("same\nmessage\n", "same\nmessage\n") == ""
