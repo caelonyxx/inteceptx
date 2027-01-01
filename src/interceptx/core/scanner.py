@@ -86,7 +86,8 @@ def analyze_response(url: str, status_code: int | None,
             "Access-Control-Allow-Origin is * while Access-Control-Allow-Credentials is true.",
             "Use an explicit trusted origin allowlist; do not combine credentialed requests with wildcard origins.")
 
-    for cookie in h.get("set-cookie", "").split("\n"):
+    cookie_values = [value for name, value in headers if name.strip().lower() == "set-cookie"]
+    for cookie in cookie_values:
         if not cookie.strip():
             continue
         name = cookie.split("=", 1)[0].strip() or "(unnamed)"
