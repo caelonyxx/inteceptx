@@ -93,6 +93,7 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
         decision.host or host,
         port,
         allow_private=decision.allow_private,
+        allowed_private_networks=decision.private_networks,
         timeout=timeout,
     )
     try:
