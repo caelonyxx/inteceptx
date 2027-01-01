@@ -618,6 +618,8 @@ class ProxyServer:
             or accept_values != [accept_key(keys[0])]
             or not selected_protocol_valid
             or values(response_headers, b"sec-websocket-extensions")
+            or values(response_headers, b"content-length")
+            or values(response_headers, b"transfer-encoding")
         ):
             raise ProxyError("502 Invalid WebSocket Handshake Response")
 
