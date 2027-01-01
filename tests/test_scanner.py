@@ -215,14 +215,14 @@ def test_finding_fingerprint_is_stable_when_evidence_changes():
     first = analyze_response(
         "https://example.test/",
         200,
-        HTML + (("Set-Cookie", "session=one"),),
+        (("Server", "nginx/1.24.0"),),
     )
     second = analyze_response(
         "https://example.test/",
         200,
-        HTML + (("Set-Cookie", "session=two"),),
+        (("Server", "nginx/1.26.0"),),
     )
-    first_cookie = next(item for item in first if item.rule_id == "COOKIE-SECURE")
-    second_cookie = next(item for item in second if item.rule_id == "COOKIE-SECURE")
-    assert first_cookie.evidence != second_cookie.evidence
-    assert first_cookie.fingerprint == second_cookie.fingerprint
+    first_finding = next(item for item in first if item.rule_id == "INFO-SERVER-VERSION")
+    second_finding = next(item for item in second if item.rule_id == "INFO-SERVER-VERSION")
+    assert first_finding.evidence != second_finding.evidence
+    assert first_finding.fingerprint == second_finding.fingerprint
