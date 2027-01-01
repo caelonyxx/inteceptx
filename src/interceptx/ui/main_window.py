@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
+from interceptx.core.scanner import FindingsStore, analyze_response
 from interceptx.core.scope import ScopeManager, ScopeRule
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.workbench import HttpRequest, compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame, send_repeater_request
@@ -85,6 +86,10 @@ class MainWindow(QMainWindow):
     def __init__(self, traffic_store: TrafficStore | None = None) -> None:
         super().__init__()
         self.traffic_store = traffic_store
+        self.findings_store = FindingsStore(traffic_store.path.with_name("findings.sqlite3")) if traffic_store else None
+        self.scanner_table: QTableWidget | None = None
+        self.scanner_detail: QPlainTextEdit | None = None
+        self.scanner_status: QLabel | None = None
         self.scope = ScopeManager()
         self._repeater_worker: RepeaterWorker | None = None
         self._proxy_worker: ProxyWorker | None = None
@@ -319,6 +324,96 @@ class MainWindow(QMainWindow):
         layout.addWidget(QLabel("Unified diff"))
         layout.addWidget(result, 1)
         return page
+
+    def _scanner_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        title = QLabel("Passive security scanner")
+        title.setStyleSheet("font-size: 22px; font-weight: 600;")
+        self.scanner_status = QLabel("Analyzes captured responses only; no requests are sent.")
+        actions = QHBoxLayout()
+        scan = QPushButton("Scan captured responses")
+        refresh = QPushButton("Refresh findings")
+        reopen, accept, fixed = QPushButton("Reopen"), QPushButton("Accept risk"), QPushButton("Mark fixed")
+        for button in (scan, refresh, reopen, accept, fixed): actions.addWidget(button)
+        self.scanner_table = QTableWidget(0, 5)
+        self.scanner_table.setHorizontalHeaderLabels(["Severity", "Rule", "Finding", "Status", "URL"])
+        self.scanner_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.scanner_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.scanner_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.scanner_table.horizontalHeader().setStretchLastSection(True)
+        self.scanner_detail = QPlainTextEdit()
+        self.scanner_detail.setReadOnly(True)
+        self.scanner_table.itemSelectionChanged.connect(self._show_selected_finding)
+
+        def run_scan() -> None:
+            if self.traffic_store is None or self.findings_store is None:
+                self.scanner_status.setText("Configure HTTP History storage before scanning captured responses.")
+                return
+            records = self.traffic_store.list(limit=1000)
+            findings = []
+            for record in records:
+                findings.extend(analyze_response(record.url, record.status_code, record.response_headers, record.response_body))
+            self.findings_store.upsert_many(findings)
+            self.refresh_findings()
+            self.scanner_status.setText(f"Analyzed {len(records)} captured response(s); observed {len(findings)} finding(s). No network requests were sent.")
+
+        def set_selected_status(status: str) -> None:
+            if self.scanner_table is None or self.findings_store is None:
+                return
+            row = self.scanner_table.currentRow()
+            if row < 0:
+                self.scanner_status.setText("Select a finding first.")
+                return
+            finding_id = self.scanner_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            try:
+                self.findings_store.set_status(finding_id, status)
+                self.refresh_findings()
+                self.scanner_status.setText(f"Finding marked {status}.")
+            except (KeyError, ValueError) as exc:
+                self.scanner_status.setText(str(exc))
+
+        scan.clicked.connect(run_scan)
+        refresh.clicked.connect(self.refresh_findings)
+        reopen.clicked.connect(lambda: set_selected_status("open"))
+        accept.clicked.connect(lambda: set_selected_status("accepted"))
+        fixed.clicked.connect(lambda: set_selected_status("fixed"))
+        layout.addWidget(title)
+        layout.addWidget(self.scanner_status)
+        layout.addLayout(actions)
+        layout.addWidget(self.scanner_table, 3)
+        layout.addWidget(QLabel("Finding details"))
+        layout.addWidget(self.scanner_detail, 2)
+        self.refresh_findings()
+        return page
+
+    def refresh_findings(self) -> None:
+        if self.scanner_table is None:
+            return
+        findings = self.findings_store.list() if self.findings_store else []
+        self.scanner_table.setRowCount(len(findings))
+        for row, finding in enumerate(findings):
+            values = (finding.severity.upper(), finding.rule_id, finding.title, finding.status, finding.url)
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, finding.finding_id)
+                self.scanner_table.setItem(row, column, item)
+        if self.scanner_status is not None and self.findings_store is None:
+            self.scanner_status.setText("Configure HTTP History storage to enable persistent findings.")
+
+    def _show_selected_finding(self) -> None:
+        if self.scanner_table is None or self.scanner_detail is None or self.findings_store is None:
+            return
+        row = self.scanner_table.currentRow()
+        if row < 0:
+            return
+        finding_id = self.scanner_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        finding = next((item for item in self.findings_store.list() if item.finding_id == finding_id), None)
+        if finding is not None:
+            self.scanner_detail.setPlainText(
+                f"{finding.title} [{finding.severity.upper()}]\nRule: {finding.rule_id}\nURL: {finding.url}\n"
+                f"Status: {finding.status}\n\nEvidence:\n{finding.evidence}\n\nRecommendation:\n{finding.recommendation}"
+            )
 
     def _proxy_page(self) -> QWidget:
         page = QWidget()
@@ -619,6 +714,8 @@ class MainWindow(QMainWindow):
             return self._scope_page()
         if name == "WebSocket":
             return MainWindow._websocket_page()
+        if name == "Scanner":
+            return self._scanner_page()
         page = QWidget()
         layout = QVBoxLayout(page)
         title = QLabel(name)
