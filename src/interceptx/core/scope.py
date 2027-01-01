@@ -83,8 +83,26 @@ class ScopeManager:
                     "exclude": [_rule_to_dict(r) for r in excluded]}
             self._path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._path.with_name(self._path.name + ".tmp")
-            temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(temporary, self._path)
+            try:
+                self._path.parent.chmod(0o700)
+            except OSError:
+                pass
+            try:
+                with temporary.open("w", encoding="utf-8", newline="\\n") as stream:
+                    try:
+                        os.chmod(temporary, 0o600)
+                    except OSError:
+                        pass
+                    stream.write(json.dumps(data, indent=2) + "\\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, self._path)
+                try:
+                    os.chmod(self._path, 0o600)
+                except OSError:
+                    pass
+            finally:
+                temporary.unlink(missing_ok=True)
         self._state = (allowed, excluded)
 
     def add_rule(self, rule: ScopeRule) -> None:
