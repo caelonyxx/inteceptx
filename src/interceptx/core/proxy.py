@@ -635,6 +635,30 @@ class ProxyServer:
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
             self._active_writers.discard(upstream_writer)
 
+    @staticmethod
+    async def _start_server_tls(
+        writer: asyncio.StreamWriter, context: ssl.SSLContext, timeout: float
+    ) -> None:
+        """Upgrade a server-side stream on Python 3.10+."""
+        start_tls = getattr(writer, "start_tls", None)
+        if start_tls is not None:
+            await start_tls(context, ssl_handshake_timeout=timeout)
+            return
+
+        await writer.drain()
+        loop = asyncio.get_running_loop()
+        protocol = writer._protocol
+        transport = await loop.start_tls(
+            writer.transport,
+            protocol,
+            context,
+            server_side=True,
+            ssl_handshake_timeout=timeout,
+        )
+        if transport is None:
+            raise ConnectionError("TLS transport upgrade failed")
+        writer._transport = transport
+
     async def _intercept_tls(
         self, host: str, port: int, client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
@@ -656,7 +680,7 @@ class ProxyServer:
             )
             self._tls_contexts[host] = context
         await asyncio.wait_for(
-            client_writer.start_tls(context, ssl_handshake_timeout=self.io_timeout),
+            self._start_server_tls(client_writer, context, self.io_timeout),
             timeout=self.io_timeout + 1,
         )
         ssl_object = client_writer.get_extra_info("ssl_object")
