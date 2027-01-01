@@ -117,6 +117,14 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(splitter)
         self.statusBar().showMessage("Foundation initialized · Proxy stopped · Loopback-only default")
 
+    def closeEvent(self, event) -> None:
+        if self._proxy_worker is not None:
+            self._proxy_worker.request_stop()
+            self._proxy_worker.wait(5000)
+        if self._repeater_worker is not None and self._repeater_worker.isRunning():
+            self._repeater_worker.wait(5000)
+        super().closeEvent(event)
+
     def _on_navigation_changed(self, index: int) -> None:
         if index == NAV_ITEMS.index("HTTP History"):
             self.refresh_history()
