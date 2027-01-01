@@ -92,6 +92,8 @@ class ProxyServer:
         self._semaphore = asyncio.Semaphore(max_connections)
         self._server: asyncio.AbstractServer | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
+        self._client_tasks: set[asyncio.Task] = set()
+        self._stopping = False
         self._tls_contexts: dict[tuple[str, str], ssl.SSLContext] = {}
 
     @property
@@ -108,6 +110,7 @@ class ProxyServer:
     async def start(self) -> tuple[str, int]:
         if self.is_running:
             raise RuntimeError("Proxy is already running")
+        self._stopping = False
         self._server = await asyncio.start_server(
             self._handle_client,
             self.host,
@@ -120,43 +123,67 @@ class ProxyServer:
         return address
 
     async def stop(self) -> None:
+        self._stopping = True
         server, self._server = self._server, None
         if server is not None:
             server.close()
             await server.wait_closed()
+
         writers = tuple(self._active_writers)
         for writer in writers:
             writer.close()
+
+        tasks = tuple(self._client_tasks)
+        current = asyncio.current_task()
+        for task in tasks:
+            if task is not current and not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(
+                *(task for task in tasks if task is not current),
+                return_exceptions=True,
+            )
         if writers:
             await asyncio.gather(
-                *(writer.wait_closed() for writer in writers), return_exceptions=True
+                *(writer.wait_closed() for writer in writers),
+                return_exceptions=True,
             )
         self._active_writers.clear()
+        self._client_tasks.clear()
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        async with self._semaphore:
-            self._active_writers.add(writer)
-            try:
+        task = asyncio.current_task()
+        self._active_writers.add(writer)
+        if task is not None:
+            self._client_tasks.add(task)
+        try:
+            if self._stopping:
+                return
+            async with self._semaphore:
+                if self._stopping:
+                    return
                 await self._serve_http_session(reader, writer)
-            except asyncio.LimitOverrunError:
-                await self._send_error(writer, 431, "Request Header Fields Too Large")
-            except asyncio.IncompleteReadError:
-                pass
-            except asyncio.TimeoutError:
-                await self._send_error(writer, 504, "Gateway Timeout")
-            except FramingError as exc:
-                await self._send_error(writer, exc.status, exc.reason)
-            except ProxyError as exc:
-                code, _, reason = str(exc).partition(" ")
-                await self._send_error(writer, int(code), reason or "Proxy Error")
-            except (ConnectionError, OSError):
-                pass
-            finally:
-                writer.close()
-                await asyncio.gather(writer.wait_closed(), return_exceptions=True)
-                self._active_writers.discard(writer)
+        except asyncio.LimitOverrunError:
+            await self._send_error(writer, 431, "Request Header Fields Too Large")
+        except asyncio.IncompleteReadError:
+            pass
+        except asyncio.TimeoutError:
+            await self._send_error(writer, 504, "Gateway Timeout")
+        except FramingError as exc:
+            await self._send_error(writer, exc.status, exc.reason)
+        except ProxyError as exc:
+            code, _, reason = str(exc).partition(" ")
+            await self._send_error(writer, int(code), reason or "Proxy Error")
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+            await asyncio.gather(writer.wait_closed(), return_exceptions=True)
+            self._active_writers.discard(writer)
+            if task is not None:
+                self._client_tasks.discard(task)
 
     @staticmethod
     def _parse_request_head(
