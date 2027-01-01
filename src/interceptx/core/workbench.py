@@ -100,9 +100,12 @@ def decode_value(value: str, encoding: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_-]*={0,2}", value):
             raise ValueError("invalid Base64URL characters or padding")
         unpadded = value.rstrip("=")
-        if len(value) - len(unpadded) > 2 or len(unpadded) % 4 == 1:
+        supplied_padding = len(value) - len(unpadded)
+        required_padding = -len(unpadded) % 4
+        if (len(unpadded) % 4 == 1 or supplied_padding > 2
+                or (supplied_padding and supplied_padding != required_padding)):
             raise ValueError("invalid Base64URL length or padding")
-        padded = unpadded + "=" * (-len(unpadded) % 4)
+        padded = unpadded + "=" * required_padding
         return base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8")
     if encoding == "hex":
         return bytes.fromhex(value).decode("utf-8")
