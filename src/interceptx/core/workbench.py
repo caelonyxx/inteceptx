@@ -119,7 +119,7 @@ def send_repeater_request(
                 or authority.password is not None
                 or authority.path or authority.query or authority.fragment
                 or normalize_host(authority.hostname) != decision.host
-                or host_port != (parsed.port or (443 if parsed.scheme == "https" else 80))
+                or host_port != port
             ):
                 raise ValueError
         except ValueError:
@@ -171,8 +171,13 @@ def send_repeater_request(
         connection = http.client.HTTPConnection(host, port, timeout=timeout)
         connection.sock = pinned_socket
         headers = {name: value for name, value in request.headers}
-        # Route authority is always derived from the URL that passed scope.
-        headers["Host"] = parsed.netloc
+        # Route authority is always derived from the normalized URL that passed scope.
+        normalized_authority = (
+            f"[{decision.host}]" if ":" in (decision.host or host) else (decision.host or host)
+        )
+        if parsed.port is not None:
+            normalized_authority += f":{port}"
+        headers["Host"] = normalized_authority
         headers["Connection"] = "close"
         if cancelled is not None and cancelled():
             raise InterruptedError("Repeater request cancelled")
