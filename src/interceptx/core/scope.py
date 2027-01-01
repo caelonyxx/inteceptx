@@ -246,6 +246,8 @@ def _rule_from_dict(item: dict) -> ScopeRule:
 def normalize_host(host: str) -> str:
     if not isinstance(host, str) or not host or host != host.strip():
         raise ValueError("Host must be a non-empty DNS name or IP address")
+    if "%" in host:
+        raise ValueError("Scoped IPv6 literals are not supported")
     try:
         return ipaddress.ip_address(host).compressed
     except ValueError:
