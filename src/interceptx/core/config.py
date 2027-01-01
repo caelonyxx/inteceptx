@@ -48,7 +48,7 @@ class AppConfig:
 
 def config_path() -> Path:
     """Return the platform-appropriate per-user configuration path."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
     elif sys.platform == "darwin":
         root = Path.home() / "Library" / "Application Support"
