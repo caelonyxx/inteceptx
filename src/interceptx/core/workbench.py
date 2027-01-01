@@ -18,7 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 def _check_content_length(headers, body: bytes) -> None:
     lengths = [value.strip() for name, value in headers if name.lower() == "content-length"]
-    if lengths and (len(lengths) != 1 or lengths[0] != str(len(body)):
+    if lengths and (len(lengths) != 1 or lengths[0] != str(len(body))):
         raise ValueError("Content-Length must appear once and match the body")
 
 
