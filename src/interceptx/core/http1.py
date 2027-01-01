@@ -154,11 +154,13 @@ async def read_chunked(
     timeout: float,
     *,
     max_trailer_bytes: int = 65_536,
+    max_chunks: int = 65_536,
 ) -> bytes:
     """Decode a bounded chunked body and validate/discard forbidden trailers."""
-    if limit < 0 or timeout <= 0 or max_trailer_bytes <= 0:
-        raise ValueError("chunk limits must be non-negative and timeout positive")
+    if limit < 0 or timeout <= 0 or max_trailer_bytes <= 0 or max_chunks <= 0:
+        raise ValueError("chunk limits must be positive and timeout positive")
     body = bytearray()
+    chunk_count = 0
     try:
         while True:
             line = await _line(reader, timeout)
@@ -170,6 +172,9 @@ async def read_chunked(
             chunk_size = int(size_text, 16)
             if chunk_size == 0:
                 break
+            chunk_count += 1
+            if chunk_count > max_chunks:
+                raise FramingError(413, "Too Many Chunks")
             if len(body) + chunk_size > limit:
                 raise FramingError(413, "Body Too Large")
             body += await asyncio.wait_for(reader.readexactly(chunk_size), timeout)
@@ -253,3 +258,7 @@ async def read_response(
         return status, lines[0], headers, body
     except asyncio.IncompleteReadError:
         raise FramingError(502, "Truncated Upstream Response") from None
+    except FramingError as exc:
+        if exc.status >= 500:
+            raise
+        raise FramingError(502, f"Invalid Upstream Response: {exc.reason}") from exc
