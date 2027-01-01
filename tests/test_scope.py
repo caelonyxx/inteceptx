@@ -129,3 +129,9 @@ def test_private_networks_can_authorize_specific_private_destination():
 def test_scope_rule_boolean_flags_are_strict():
     with pytest.raises(ValueError):
         ScopeRule("lab.example", allow_private=1)
+
+
+
+def test_scope_rejects_scoped_ipv6_zone_identifiers():
+    with pytest.raises(ValueError, match="Scoped IPv6"):
+        ScopeRule("fe80::1%eth0")
