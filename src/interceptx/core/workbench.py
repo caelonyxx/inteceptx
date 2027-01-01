@@ -16,6 +16,10 @@ from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+def _check_content_length(headers, body: bytes) -> None:
+    lengths = [value.strip() for name, value in headers if name.lower() == "content-length"]
+    if lengths and (len(lengths) != 1 or lengths[0] != str(len(body)):
+        raise ValueError("Content-Length must appear once and match the body")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +39,7 @@ class HttpRequest:
             if not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value):
                 raise ValueError("invalid HTTP header")
             head.append(f"{name}: {value}")
+        _check_content_length(self.headers, self.body)
         if not any(name.lower() == "content-length" for name, _ in self.headers):
             head.append(f"Content-Length: {len(self.body)}")
         head.append("Connection: close")
@@ -55,7 +60,7 @@ class HttpResponse:
         return "\r\n".join(head) + "\r\n\r\n" + self.body.decode("utf-8", errors="replace")
 
 
-def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000) -> HttpResponse:
+def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000, max_request_bytes: int = 10_000_000) -> HttpResponse:
     """Send one HTTP(S) request only after an explicit ScopeManager allow decision."""
     parsed = urlsplit(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -65,12 +70,15 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
     decision = scope.evaluate(request.url)
     if not decision.allowed:
         raise PermissionError(decision.reason)
-    if timeout <= 0 or max_response_bytes <= 0:
-        raise ValueError("timeout and response limit must be positive")
+    if timeout <= 0 or max_response_bytes <= 0 or max_request_bytes <= 0:
+        raise ValueError("timeout and request/response limits must be positive")
     if any(name.lower() in {"transfer-encoding", "connection", "proxy-connection"} for name, _ in request.headers):
         raise ValueError("Repeater manages transfer and connection headers")
     if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value) for name, value in request.headers):
         raise ValueError("invalid HTTP header")
+    if len(request.body) > max_request_bytes:
+        raise ValueError("request exceeds configured size limit")
+    _check_content_length(request.headers, request.body)
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     path = parsed.path or "/"
