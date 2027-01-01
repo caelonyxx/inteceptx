@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import threading
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QCheckBox,
     QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
-from interceptx.core.scanner import FindingsStore, analyze_response
+from interceptx.core.scanner import FindingsStore, run_scan as scan_traffic
 from interceptx.core.scope import ScopeManager, ScopeRule
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.workbench import HttpRequest, compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame, send_repeater_request
@@ -29,12 +32,45 @@ class RepeaterWorker(QThread):
         super().__init__()
         self.request = request
         self.scope = scope
+        self._cancelled = threading.Event()
+        self._socket_lock = threading.Lock()
+        self._active_socket: socket.socket | None = None
+
+    def _set_active_socket(self, sock: socket.socket | None) -> None:
+        with self._socket_lock:
+            self._active_socket = sock
+            if sock is not None and self._cancelled.is_set():
+                sock.close()
+
+    def request_stop(self) -> None:
+        self._cancelled.set()
+        with self._socket_lock:
+            active_socket = self._active_socket
+        if active_socket is not None:
+            try:
+                active_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            active_socket.close()
 
     def run(self) -> None:
         try:
-            self.completed.emit(send_repeater_request(self.request, self.scope))
+            response = send_repeater_request(
+                self.request,
+                self.scope,
+                timeout=5.0,
+                cancelled=self._cancelled.is_set,
+                on_socket=self._set_active_socket,
+            )
+            if not self._cancelled.is_set():
+                self.completed.emit(response)
+        except InterruptedError:
+            self.failed.emit("Repeater request cancelled.")
         except Exception as exc:
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            if self._cancelled.is_set():
+                self.failed.emit("Repeater request cancelled.")
+            else:
+                self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
 
@@ -53,10 +89,16 @@ class ProxyWorker(QThread):
         self.port = port
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event: asyncio.Event | None = None
+        self._stop_requested = threading.Event()
 
     def request_stop(self) -> None:
+        self._stop_requested.set()
         if self._loop is not None and self._stop_event is not None:
-            self._loop.call_soon_threadsafe(self._stop_event.set)
+            try:
+                self._loop.call_soon_threadsafe(self._stop_event.set)
+            except RuntimeError:
+                # The event loop may already have started shutting down.
+                pass
 
     def run(self) -> None:
         try:
@@ -67,6 +109,8 @@ class ProxyWorker(QThread):
     async def _serve(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
+        if self._stop_requested.is_set():
+            self._stop_event.set()
         proxy = ProxyServer(self.scope, host=self.host, port=self.port,
                             traffic_store=self.traffic_store)
         try:
@@ -90,9 +134,15 @@ class MainWindow(QMainWindow):
         self.scanner_table: QTableWidget | None = None
         self.scanner_detail: QPlainTextEdit | None = None
         self.scanner_status: QLabel | None = None
-        self.scope = ScopeManager()
+        scope_path = (
+            traffic_store.path.with_name("scope.json")
+            if traffic_store
+            else Path.home() / ".interceptx" / "scope.json"
+        )
+        self.scope = ScopeManager.load(scope_path)
         self._repeater_worker: RepeaterWorker | None = None
         self._proxy_worker: ProxyWorker | None = None
+        self._closing = False
         self.proxy_status: QLabel | None = None
         self.proxy_start_button: QPushButton | None = None
         self.proxy_stop_button: QPushButton | None = None
@@ -123,12 +173,38 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Foundation initialized · Proxy stopped · Loopback-only default")
 
     def closeEvent(self, event) -> None:
-        if self._proxy_worker is not None:
+        active = False
+        if self._proxy_worker is not None and self._proxy_worker.isRunning():
             self._proxy_worker.request_stop()
-            self._proxy_worker.wait(5000)
+            active = True
         if self._repeater_worker is not None and self._repeater_worker.isRunning():
-            self._repeater_worker.wait(5000)
+            self._repeater_worker.request_stop()
+            active = True
+        if active:
+            self._closing = True
+            self.setEnabled(False)
+            self.statusBar().showMessage("Cancelling active workers before shutdown…")
+            event.ignore()
+            return
         super().closeEvent(event)
+
+    def _finish_close_if_idle(self) -> None:
+        proxy_running = (
+            self._proxy_worker is not None and self._proxy_worker.isRunning()
+        )
+        repeater_running = (
+            self._repeater_worker is not None and self._repeater_worker.isRunning()
+        )
+        if not self._closing:
+            return
+        if proxy_running or repeater_running:
+            # QThread.finished can be delivered just before isRunning() flips.
+            # Poll until the native thread has actually stopped before closing.
+            QTimer.singleShot(25, self._finish_close_if_idle)
+            return
+        self._closing = False
+        QTimer.singleShot(0, self.close)
+
 
     def _on_navigation_changed(self, index: int) -> None:
         if index == NAV_ITEMS.index("HTTP History"):
@@ -348,15 +424,23 @@ class MainWindow(QMainWindow):
 
         def run_scan() -> None:
             if self.traffic_store is None or self.findings_store is None:
-                self.scanner_status.setText("Configure HTTP History storage before scanning captured responses.")
+                self.scanner_status.setText("Configure HTTP History storage before scanning.")
                 return
-            records = self.traffic_store.list(limit=1000)
-            findings = []
-            for record in records:
-                findings.extend(analyze_response(record.url, record.status_code, record.response_headers, record.response_body))
-            self.findings_store.upsert_many(findings)
-            self.refresh_findings()
-            self.scanner_status.setText(f"Analyzed {len(records)} captured response(s); observed {len(findings)} finding(s). No network requests were sent.")
+            try:
+                result = scan_traffic(self.traffic_store, self.findings_store)
+                if not result.completed:
+                    self.scanner_status.setText("Scan cancelled; previous findings were unchanged.")
+                    return
+                self.refresh_findings()
+                self.scanner_status.setText(
+                    f"Analyzed {result.records_scanned} latest response(s); "
+                    f"observed {result.findings_observed} finding(s); "
+                    f"marked {result.stale_findings} stale finding(s) not observed. "
+                    "No network requests were sent."
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.scanner_status.setText(f"Scan failed: {exc}")
+
 
         def set_selected_status(status: str) -> None:
             if self.scanner_table is None or self.findings_store is None:
@@ -445,6 +529,8 @@ class MainWindow(QMainWindow):
             worker.listening.connect(self._proxy_listening)
             worker.failed.connect(self._proxy_failed)
             worker.stopped.connect(self._proxy_stopped)
+            worker.finished.connect(lambda: setattr(self, "_proxy_worker", None))
+            worker.finished.connect(self._proxy_worker_finished)
             worker.finished.connect(worker.deleteLater)
             worker.start()
             start.setEnabled(False)
@@ -483,28 +569,29 @@ class MainWindow(QMainWindow):
     def _proxy_failed(self, message: str) -> None:
         if self.proxy_status is not None:
             self.proxy_status.setText("Proxy error: " + message)
-        self._proxy_worker = None
-        if self.proxy_start_button is not None:
-            self.proxy_start_button.setEnabled(True)
         if self.proxy_stop_button is not None:
             self.proxy_stop_button.setEnabled(False)
 
     def _proxy_stopped(self) -> None:
-        self._proxy_worker = None
         if self.proxy_status is not None:
             self.proxy_status.setText("Stopped · listener is loopback-only")
-        if self.proxy_start_button is not None:
-            self.proxy_start_button.setEnabled(True)
         if self.proxy_stop_button is not None:
             self.proxy_stop_button.setEnabled(False)
+
+    def _proxy_worker_finished(self) -> None:
+        if self.proxy_start_button is not None:
+            self.proxy_start_button.setEnabled(True)
+        self._finish_close_if_idle()
 
     def _scope_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         title = QLabel("Target scope")
         title.setStyleSheet("font-size: 22px; font-weight: 600;")
-        self.scope_table = QTableWidget(0, 4)
-        self.scope_table.setHorizontalHeaderLabels(["Host", "Ports", "Path prefixes", "Subdomains"])
+        self.scope_table = QTableWidget(0, 6)
+        self.scope_table.setHorizontalHeaderLabels(
+            ["Host", "Ports", "Path prefixes", "Subdomains", "All private IPs", "Allowed private CIDRs"]
+        )
         self.scope_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.scope_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.scope_table.horizontalHeader().setStretchLastSection(True)
@@ -514,6 +601,18 @@ class MainWindow(QMainWindow):
         paths.setPlaceholderText("/ or /api,/admin")
         subdomains = QComboBox()
         subdomains.addItems(["Exact host only", "Include subdomains"])
+        allow_private = QCheckBox("Allow all RFC1918/ULA/loopback destinations")
+        allow_private.setToolTip(
+            "Broad opt-in for this exact host/port/path rule. Prefer the CIDR allowlist "
+            "for a narrow lab subnet. Link-local, multicast, reserved, and unspecified "
+            "destinations remain blocked."
+        )
+        private_cidrs = QLineEdit()
+        private_cidrs.setPlaceholderText("Narrow CIDRs: 192.168.1.0/24, 10.20.0.0/16, fd00::/8")
+        private_cidrs.setToolTip(
+            "Optional private destination CIDRs for this exact scope rule. Only RFC1918, "
+            "IPv6 ULA, and loopback subnets are accepted."
+        )
         actions = QHBoxLayout()
         add, remove = QPushButton("Add allow rule"), QPushButton("Remove selected rule")
 
@@ -521,8 +620,19 @@ class MainWindow(QMainWindow):
             try:
                 parsed_ports = frozenset(int(item.strip()) for item in ports.text().split(",") if item.strip())
                 parsed_paths = tuple(item.strip() for item in paths.text().split(",") if item.strip())
-                rule = ScopeRule(host.text().strip(), parsed_ports, parsed_paths,
-                                 subdomains.currentIndex() == 1)
+                parsed_private_networks = tuple(
+                    item.strip()
+                    for item in private_cidrs.text().split(",")
+                    if item.strip()
+                )
+                rule = ScopeRule(
+                    host.text().strip(),
+                    parsed_ports,
+                    parsed_paths,
+                    subdomains.currentIndex() == 1,
+                    allow_private.isChecked(),
+                    parsed_private_networks,
+                )
                 self.scope.add_rule(rule)
                 self.refresh_scope()
                 host.clear()
@@ -547,8 +657,14 @@ class MainWindow(QMainWindow):
         fields.addWidget(ports, 1)
         fields.addWidget(paths, 2)
         fields.addWidget(subdomains, 1)
+        fields.addWidget(allow_private, 2)
+        fields.addWidget(private_cidrs, 3)
         layout.addWidget(title)
-        layout.addWidget(QLabel("Default deny. Allow rules are explicit host, port, and path boundaries. Exclusions override allows."))
+        layout.addWidget(QLabel(
+            "Default deny. Allow rules are explicit host, port, and path boundaries. "
+            "Exclusions override allows. Private destinations require a broad opt-in "
+            "or a matching private CIDR allowlist."
+        ))
         layout.addLayout(fields)
         layout.addLayout(actions)
         layout.addWidget(self.scope_table, 1)
@@ -561,8 +677,14 @@ class MainWindow(QMainWindow):
         rules = self.scope.rules
         self.scope_table.setRowCount(len(rules))
         for row, rule in enumerate(rules):
-            values = (rule.host, ",".join(map(str, sorted(rule.ports))),
-                      ",".join(rule.path_prefixes), "Yes" if rule.include_subdomains else "No")
+            values = (
+                rule.host,
+                ",".join(map(str, sorted(rule.ports))),
+                ",".join(rule.path_prefixes),
+                "Yes" if rule.include_subdomains else "No",
+                "Yes" if rule.allow_private else "No",
+                ",".join(rule.private_networks),
+            )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, rule)
@@ -574,6 +696,12 @@ class MainWindow(QMainWindow):
         method, target = QComboBox(), QLineEdit()
         method.addItems(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
         target.setPlaceholderText("Absolute URL, e.g. https://example.test/api")
+        allow_private = QCheckBox("Allow all private/loopback destinations")
+        allow_private.setToolTip(
+            "Broad authorization for this exact target. Prefer a narrow private CIDR below."
+        )
+        private_cidrs = QLineEdit()
+        private_cidrs.setPlaceholderText("Private CIDRs: 192.168.1.0/24, fd00::/8")
         headers, body, response_view, diff_view = (
             QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
         )
@@ -595,9 +723,28 @@ class MainWindow(QMainWindow):
                 parsed = urlsplit(target.text().strip())
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                     raise ValueError("Enter an absolute HTTP or HTTPS URL")
-                port = parsed.port or (443 if parsed.scheme == "https" else 80)
-                self.scope.add_rule(ScopeRule(parsed.hostname, frozenset({port})))
-                status.setText(f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action).")
+                explicit_port = parsed.port
+                port = explicit_port if explicit_port is not None else (
+                    443 if parsed.scheme == "https" else 80
+                )
+                if not 1 <= port <= 65535:
+                    raise ValueError("Port must be between 1 and 65535")
+                parsed_private_networks = tuple(
+                    item.strip()
+                    for item in private_cidrs.text().split(",")
+                    if item.strip()
+                )
+                self.scope.add_rule(
+                    ScopeRule(
+                        parsed.hostname,
+                        frozenset({port}),
+                        allow_private=allow_private.isChecked(),
+                        private_networks=parsed_private_networks,
+                    )
+                )
+                status.setText(
+                    f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action)."
+                )
                 send.setEnabled(True)
             except (ValueError, UnicodeError) as exc:
                 status.setText(f"Cannot authorize target: {exc}")
@@ -633,6 +780,7 @@ class MainWindow(QMainWindow):
                 worker.failed.connect(lambda message: (status.setText("Request failed: " + message), send.setEnabled(True)))
                 worker.finished.connect(lambda: setattr(self, "_repeater_worker", None))
                 worker.finished.connect(worker.deleteLater)
+                worker.finished.connect(self._finish_close_if_idle)
                 worker.start()
                 send.setEnabled(False)
                 status.setText("Sending request…")
@@ -652,6 +800,8 @@ class MainWindow(QMainWindow):
         compare.clicked.connect(compare_response)
         layout.addWidget(method)
         layout.addWidget(target)
+        layout.addWidget(allow_private)
+        layout.addWidget(private_cidrs)
         layout.addWidget(status)
         layout.addWidget(QLabel("Editable request headers"))
         layout.addWidget(headers, 1)

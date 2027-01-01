@@ -1,8 +1,10 @@
-"""Application entry point."""
+"""Application entry point and packaged-build self-test."""
 
 from __future__ import annotations
 
 import sys
+import tempfile
+import traceback
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
@@ -10,17 +12,38 @@ from PySide6.QtWidgets import QApplication
 from interceptx import __version__
 from interceptx.core.config import load_config
 from interceptx.core.logging_setup import configure_logging
+from interceptx.core.smoke import run_smoke
 from interceptx.core.traffic import TrafficStore
 from interceptx.ui.main_window import MainWindow
 
 
-def main() -> int:
+def _run_smoke_test() -> int:
+    """Run a bounded end-to-end self-test without opening the desktop UI."""
+    log_path = Path.cwd() / "smoke-test.log"
+    try:
+        with tempfile.TemporaryDirectory(prefix="interceptx-smoke-") as directory:
+            run_smoke(Path(directory))
+        log_path.unlink(missing_ok=True)
+        return 0
+    except Exception:
+        log_path.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments == ["--smoke-test"]:
+        return _run_smoke_test()
+    if arguments:
+        print("Usage: interceptx [--smoke-test]", file=sys.stderr)
+        return 2
+
     config = load_config()
     data_root = Path.home() / ".interceptx"
     logger = configure_logging(data_root / "logs", config.log_level)
     logger.info("Starting InterceptX %s", __version__)
 
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1])
     app.setApplicationName("InterceptX")
     app.setApplicationVersion(__version__)
     app.setOrganizationName("InterceptX")

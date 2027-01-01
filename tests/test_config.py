@@ -68,3 +68,9 @@ def test_saved_config_has_restrictive_permissions_on_posix(tmp_path):
     save_config(AppConfig(), path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+
+def test_dns_resolved_localhost_is_not_accepted_as_a_bind_address():
+    with pytest.raises(ValueError, match="loopback"):
+        AppConfig(proxy_host="localhost")

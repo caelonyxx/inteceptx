@@ -104,7 +104,7 @@ def test_repeater_sends_editable_request_only_to_explicitly_scoped_target():
     try:
         port = server.server_address[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
         request = HttpRequest(
             "POST", f"http://127.0.0.1:{port}/echo?q=1",
             (("Content-Type", "text/plain"),), b"edited",
@@ -142,7 +142,7 @@ def test_repeater_response_size_limit_is_enforced():
     try:
         port = server.server_address[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
         with pytest.raises(ValueError, match="response exceeds"):
             send_repeater_request(
                 HttpRequest("GET", f"http://127.0.0.1:{port}/"), scope,
@@ -173,3 +173,16 @@ def test_decoder_rejects_malformed_base64url(value):
 
 def test_comparer_identical_messages_have_empty_diff():
     assert compare_text("same\nmessage\n", "same\nmessage\n") == ""
+
+
+
+def test_repeater_rejects_host_header_that_changes_authorized_route():
+    scope = ScopeManager()
+    scope.add_rule(ScopeRule("example.test", frozenset({80})))
+    request = HttpRequest(
+        "GET",
+        "http://example.test/",
+        (("Host", "other.example"),),
+    )
+    with pytest.raises(ValueError, match="Host header"):
+        send_repeater_request(request, scope)

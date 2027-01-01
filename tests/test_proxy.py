@@ -1,11 +1,32 @@
 import asyncio
 import ssl
 
+import pytest
+
 from interceptx.core.certificates import CertificateAuthority
 
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.scope import ScopeManager, ScopeRule
 from interceptx.core.traffic import TrafficStore
+
+async def _start_client_tls(writer, context, server_hostname):
+    start_tls = getattr(writer, "start_tls", None)
+    if start_tls is not None:
+        await start_tls(context, server_hostname=server_hostname)
+        return
+    await writer.drain()
+    transport = await asyncio.get_running_loop().start_tls(
+        writer.transport,
+        writer._protocol,
+        context,
+        server_side=False,
+        server_hostname=server_hostname,
+        ssl_handshake_timeout=10,
+    )
+    if transport is None:
+        raise RuntimeError("TLS client transport upgrade failed")
+    writer._transport = transport
+
 
 
 def test_http_forwarding_rewrites_absolute_form_and_returns_response():
@@ -25,7 +46,7 @@ def test_http_forwarding_rewrites_absolute_form_and_returns_response():
         origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         proxy = ProxyServer(scope, port=0)
         proxy_host, proxy_port = await proxy.start()
 
@@ -33,7 +54,7 @@ def test_http_forwarding_rewrites_absolute_form_and_returns_response():
             reader, writer = await asyncio.open_connection(proxy_host, proxy_port)
             writer.write(
                 f"GET http://127.0.0.1:{origin_port}/hello?x=1 HTTP/1.1\r\n"
-                "Host: wrong.example\r\nConnection: keep-alive\r\n\r\n".encode("ascii")
+                "Host: wrong.example\r\nConnection: close\r\n\r\n".encode("ascii")
             )
             await writer.drain()
             response = await reader.read()
@@ -85,7 +106,7 @@ def test_connect_establishes_scoped_raw_tunnel():
         echo_server = await asyncio.start_server(echo, "127.0.0.1", 0)
         target_port = echo_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({target_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({target_port}), allow_private=True))
         proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
@@ -133,36 +154,60 @@ def test_duplicate_content_length_is_rejected():
     asyncio.run(scenario())
 
 
-def test_chunked_request_body_is_rejected_until_framing_support_exists():
+def test_chunked_request_body_is_decoded_before_forwarding():
     async def scenario():
+        seen = {}
+
+        async def origin(reader, writer):
+            head = await reader.readuntil(b"\r\n\r\n")
+            seen["head"] = head
+            length = int(next(
+                line.split(b":", 1)[1].strip()
+                for line in head.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            ))
+            seen["body"] = await reader.readexactly(length)
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
+        origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({80})))
+        scope.add_rule(ScopeRule(
+            "127.0.0.1", ports=frozenset({origin_port}), allow_private=True
+        ))
         proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
-                b"POST http://127.0.0.1:80/ HTTP/1.1\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n"
+                f"POST http://127.0.0.1:{origin_port}/ HTTP/1.1\r\n".encode()
+                + b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                + b"5\r\nhello\r\n0\r\n\r\n"
             )
             await writer.drain()
             response = await reader.read()
             writer.close()
             await writer.wait_closed()
-            assert response.startswith(b"HTTP/1.1 501 ")
+            assert response.startswith(b"HTTP/1.1 200 OK")
+            assert response.endswith(b"ok")
+            assert b"Content-Length: 5" in seen["head"]
+            assert b"Transfer-Encoding" not in seen["head"]
+            assert seen["body"] == b"hello"
         finally:
             await proxy.stop()
+            origin_server.close()
+            await origin_server.wait_closed()
 
     asyncio.run(scenario())
 
 
-def test_proxy_refuses_non_loopback_listener():
-    try:
-        ProxyServer(ScopeManager(), host="0.0.0.0")
-    except ValueError as exc:
-        assert "loopback" in str(exc)
-    else:
-        raise AssertionError("non-loopback proxy binding was accepted")
+@pytest.mark.parametrize("host", ["0.0.0.0", "localhost", "example.test"])
+def test_proxy_refuses_non_literal_loopback_listener(host):
+    with pytest.raises(ValueError, match="loopback"):
+        ProxyServer(ScopeManager(), host=host)
 
 
 def test_http_forwarding_persists_redacted_traffic(tmp_path):
@@ -180,7 +225,7 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
         origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         store = TrafficStore(tmp_path / "proxy-history.sqlite3")
         proxy = ProxyServer(scope, port=0, traffic_store=store)
         host, port = await proxy.start()
@@ -188,7 +233,7 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
                 f"GET http://127.0.0.1:{origin_port}/private HTTP/1.1\r\n"
-                "Authorization: Bearer top-secret\r\n\r\n".encode("ascii")
+                "Authorization: Bearer top-secret\r\nConnection: close\r\n\r\n".encode("ascii")
             )
             await writer.drain()
             response = await reader.read()
@@ -249,7 +294,7 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
         )
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         store = TrafficStore(tmp_path / "https-history.sqlite3")
         proxy = ProxyServer(
             scope, port=0, traffic_store=store, certificate_authority=ca,
@@ -265,8 +310,8 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
             assert (await reader.readuntil(b"\r\n\r\n")).startswith(
                 b"HTTP/1.1 200 Connection Established"
             )
-            await writer.start_tls(client_context, server_hostname="127.0.0.1")
-            writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            await _start_client_tls(writer, client_context, "127.0.0.1")
+            writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
             await writer.drain()
             response = await reader.read()
             assert response.startswith(b"HTTP/1.1 200 OK")
@@ -281,5 +326,39 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
             await proxy.stop()
             origin_server.close()
             await origin_server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+
+def test_proxy_stop_closes_active_client_and_excess_clients_are_rejected():
+    async def scenario():
+        proxy = ProxyServer(
+            ScopeManager(),
+            port=0,
+            max_connections=1,
+            io_timeout=60,
+        )
+        host, port = await proxy.start()
+        first_reader, first_writer = await asyncio.open_connection(host, port)
+        second_reader, second_writer = await asyncio.open_connection(host, port)
+        try:
+            await asyncio.sleep(0.05)
+            assert len(proxy._client_tasks) == 1
+            excess_response = await asyncio.wait_for(second_reader.read(), 2)
+            assert excess_response.startswith(b"HTTP/1.1 503 ")
+            await proxy.stop()
+            assert await asyncio.wait_for(first_reader.read(), 2) == b""
+            assert not proxy._client_tasks
+            assert not proxy._active_writers
+        finally:
+            first_writer.close()
+            second_writer.close()
+            await asyncio.gather(
+                first_writer.wait_closed(),
+                second_writer.wait_closed(),
+                return_exceptions=True,
+            )
+            await proxy.stop()
 
     asyncio.run(scenario())

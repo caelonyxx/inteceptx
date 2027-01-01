@@ -13,6 +13,41 @@ from urllib.parse import urlsplit
 from interceptx.core.paths import canonical_path, path_matches
 
 
+_PRIVATE_NETWORK_BASES = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "fc00::/7",
+        "127.0.0.0/8",
+        "::1/128",
+    )
+)
+
+
+def _normalize_private_networks(values: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    if not isinstance(values, (tuple, list)):
+        raise ValueError("private_networks must be a tuple or list of CIDR strings")
+    normalized = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("private network entries must be CIDR strings")
+        try:
+            network = ipaddress.ip_network(value, strict=False)
+        except ValueError as exc:
+            raise ValueError(f"Invalid private network CIDR: {value}") from exc
+        if not any(
+            network.version == base.version and network.subnet_of(base)
+            for base in _PRIVATE_NETWORK_BASES
+        ):
+            raise ValueError(
+                f"Private network CIDR is outside RFC1918, ULA, or loopback ranges: {value}"
+            )
+        normalized.add(network.with_prefixlen)
+    return tuple(sorted(normalized, key=lambda item: (ipaddress.ip_network(item).version, item)))
+
+
 @dataclass(frozen=True, slots=True)
 class ScopeRule:
     """An explicitly authorized host, port set, and optional path boundary."""
@@ -22,10 +57,16 @@ class ScopeRule:
     path_prefixes: tuple[str, ...] = ("/",)
     include_subdomains: bool = False
     allow_private: bool = False
+    private_networks: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         normalized = normalize_host(self.host)
         object.__setattr__(self, "host", normalized)
+        if type(self.include_subdomains) is not bool or type(self.allow_private) is not bool:
+            raise ValueError("scope flags must be booleans")
+        object.__setattr__(
+            self, "private_networks", _normalize_private_networks(self.private_networks)
+        )
         if not self.ports or any(type(port) is not int or not 1 <= port <= 65535 for port in self.ports):
             raise ValueError("Scope rule ports must be integers between 1 and 65535")
         if not self.path_prefixes:
@@ -45,6 +86,7 @@ class ScopeDecision:
     host: str | None = None
     port: int | None = None
     allow_private: bool = False
+    private_networks: tuple[str, ...] = ()
 
 
 class ScopeManager:
@@ -83,8 +125,26 @@ class ScopeManager:
                     "exclude": [_rule_to_dict(r) for r in excluded]}
             self._path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self._path.with_name(self._path.name + ".tmp")
-            temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(temporary, self._path)
+            try:
+                self._path.parent.chmod(0o700)
+            except OSError:
+                pass
+            try:
+                with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+                    try:
+                        os.chmod(temporary, 0o600)
+                    except OSError:
+                        pass
+                    stream.write(json.dumps(data, indent=2) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, self._path)
+                try:
+                    os.chmod(self._path, 0o600)
+                except OSError:
+                    pass
+            finally:
+                temporary.unlink(missing_ok=True)
         self._state = (allowed, excluded)
 
     def add_rule(self, rule: ScopeRule) -> None:
@@ -116,7 +176,14 @@ class ScopeManager:
             if not parsed.hostname:
                 return ScopeDecision(False, "URL has no hostname")
             host = normalize_host(parsed.hostname)
-            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            explicit_port = parsed.port
+            port = (
+                explicit_port
+                if explicit_port is not None
+                else (443 if parsed.scheme.lower() == "https" else 80)
+            )
+            if not 1 <= port <= 65535:
+                return ScopeDecision(False, "Invalid destination port", host, port)
         except (ValueError, UnicodeError):
             return ScopeDecision(False, "Malformed URL or invalid host/port")
 
@@ -133,8 +200,17 @@ class ScopeManager:
             if self._matches_host(host, rule) and port in rule.ports and self._matches_path(path, rule)
         ]
         if matches:
-            return ScopeDecision(True, "Destination matches an explicit allow rule", host, port,
-                                 any(rule.allow_private for rule in matches))
+            private_networks = tuple(sorted({
+                network for rule in matches for network in rule.private_networks
+            }))
+            return ScopeDecision(
+                True,
+                "Destination matches an explicit allow rule",
+                host,
+                port,
+                any(rule.allow_private for rule in matches),
+                private_networks,
+            )
         return ScopeDecision(False, "Destination is not explicitly authorized", host, port)
 
     @staticmethod
@@ -147,22 +223,38 @@ class ScopeManager:
 
 
 def _rule_to_dict(rule: ScopeRule) -> dict:
-    return {"host": rule.host, "ports": sorted(rule.ports), "paths": list(rule.path_prefixes),
-            "subdomains": rule.include_subdomains, "allow_private": rule.allow_private}
+    return {
+        "host": rule.host,
+        "ports": sorted(rule.ports),
+        "paths": list(rule.path_prefixes),
+        "subdomains": rule.include_subdomains,
+        "allow_private": rule.allow_private,
+        "private_networks": list(rule.private_networks),
+    }
 
 
 def _rule_from_dict(item: dict) -> ScopeRule:
-    if set(item) != {"host", "ports", "paths", "subdomains", "allow_private"}:
+    legacy_fields = {"host", "ports", "paths", "subdomains", "allow_private"}
+    current_fields = legacy_fields | {"private_networks"}
+    if set(item) not in (legacy_fields, current_fields):
         raise ValueError("unknown or missing rule fields")
     if not all(type(item[k]) is bool for k in ("subdomains", "allow_private")):
         raise ValueError("rule flags must be booleans")
-    return ScopeRule(item["host"], frozenset(item["ports"]), tuple(item["paths"]),
-                     item["subdomains"], item["allow_private"])
+    return ScopeRule(
+        item["host"],
+        frozenset(item["ports"]),
+        tuple(item["paths"]),
+        item["subdomains"],
+        item["allow_private"],
+        tuple(item.get("private_networks", ())),
+    )
 
 
 def normalize_host(host: str) -> str:
     if not isinstance(host, str) or not host or host != host.strip():
         raise ValueError("Host must be a non-empty DNS name or IP address")
+    if "%" in host:
+        raise ValueError("Scoped IPv6 literals are not supported")
     try:
         return ipaddress.ip_address(host).compressed
     except ValueError:

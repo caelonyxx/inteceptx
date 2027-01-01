@@ -15,12 +15,31 @@ from interceptx.core.traffic import TrafficRecord, TrafficStore
 from interceptx.core.websocket import accept_key
 from interceptx.core.workbench import encode_websocket_frame
 
+async def _start_client_tls(writer, context, server_hostname):
+    start_tls = getattr(writer, "start_tls", None)
+    if start_tls is not None:
+        await start_tls(context, server_hostname=server_hostname)
+        return
+    await writer.drain()
+    transport = await asyncio.get_running_loop().start_tls(
+        writer.transport,
+        writer._protocol,
+        context,
+        server_side=False,
+        server_hostname=server_hostname,
+        ssl_handshake_timeout=10,
+    )
+    if transport is None:
+        raise RuntimeError("TLS client transport upgrade failed")
+    writer._transport = transport
+
+
 
 async def _with_proxy(origin, scenario, **options):
     server = await asyncio.start_server(origin, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     scope = ScopeManager()
-    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
     proxy = ProxyServer(scope, port=0, io_timeout=3, **options)
     reader, writer = await asyncio.open_connection(*await proxy.start())
     try:
@@ -82,7 +101,9 @@ def test_websocket_relay_and_message_hook(tmp_path):
         assert await reader.readexactly(7) == encode_websocket_frame(b"HELLO", 1)
         writer.write(encode_websocket_frame(b"\x03\xe8", 8, mask=mask))
         assert await reader.readexactly(4) == encode_websocket_frame(b"\x03\xe8", 8)
-        assert "WS-SEND-TEXT" in [r.method for r in store.list()]
+        recorded = [r for r in store.list() if r.method == "WS-SEND-TEXT"]
+        assert recorded
+        assert recorded[0].request_body.startswith(b"[BODY OMITTED:")
 
     hook = lambda direction, opcode, data: data.upper() if direction == "send" else data
     asyncio.run(_with_proxy(origin, scenario, traffic_store=store, websocket_hook=hook))
@@ -156,7 +177,7 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
         server = await asyncio.start_server(origin, "127.0.0.1", 0, ssl=context)
         port = server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
         proxy = ProxyServer(
             scope, port=0, io_timeout=3, certificate_authority=ca, ca_password=password,
             intercept_https=True,
@@ -166,9 +187,10 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
         try:
             writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
             await reader.readuntil(b"\r\n\r\n")
-            await writer.start_tls(
+            await _start_client_tls(
+                writer,
                 ssl.create_default_context(cafile=str(ca.certificate_path)),
-                server_hostname="127.0.0.1",
+                "127.0.0.1",
             )
             for _ in range(3):
                 writer.write(b"GET / HTTP/1.1\r\n\r\n")

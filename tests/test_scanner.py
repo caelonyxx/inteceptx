@@ -141,3 +141,110 @@ def test_findings_store_restricts_database_and_parent_permissions(tmp_path):
     FindingsStore(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+
+def test_scanner_reconciles_latest_response_and_reopens_findings(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    url = "https://example.test/"
+
+    traffic.add(TrafficRecord("GET", url, 200))
+    first = run_scan(traffic, store)
+    assert first.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("open"))
+
+    traffic.add(TrafficRecord(
+        "GET", url, 200,
+        response_headers=(("Strict-Transport-Security", "max-age=31536000"),),
+    ))
+    second = run_scan(traffic, store)
+    assert second.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("not_observed"))
+
+    traffic.add(TrafficRecord("GET", url, 200))
+    third = run_scan(traffic, store)
+    assert third.completed
+    assert any(item.rule_id == "HDR-HSTS" for item in store.list("open"))
+
+
+def test_scanner_reads_all_retained_responses_without_loading_bodies(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3", max_records=1200)
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    for index in range(1005):
+        traffic.add(TrafficRecord(
+            "GET",
+            f"https://host-{index}.example/",
+            200,
+            response_headers=(("Content-Type", "application/json"),),
+            response_body=b"x" * 1024,
+        ))
+
+    snapshot_records = list(traffic.iter_scan_records(page_size=128))
+    assert len(snapshot_records) == 1005
+    assert all(record.response_body == b"" for record in snapshot_records)
+
+    result = run_scan(traffic, store, page_size=128)
+    assert result.completed
+    assert result.records_scanned == 1005
+    assert result.findings_observed == 1005
+
+
+def test_scanner_cancellation_leaves_findings_unchanged(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    traffic.add(TrafficRecord("GET", "https://example.test/", 200))
+    run_scan(traffic, store)
+    before = store.list()
+    result = run_scan(traffic, store, lambda: True)
+    assert not result.completed
+    assert store.list() == before
+
+
+
+def test_finding_fingerprint_is_stable_when_evidence_changes():
+    first = analyze_response(
+        "https://example.test/",
+        200,
+        (("Server", "nginx/1.24.0"),),
+    )
+    second = analyze_response(
+        "https://example.test/",
+        200,
+        (("Server", "nginx/1.26.0"),),
+    )
+    first_finding = next(item for item in first if item.rule_id == "INFO-SERVER-VERSION")
+    second_finding = next(item for item in second if item.rule_id == "INFO-SERVER-VERSION")
+    assert first_finding.evidence != second_finding.evidence
+    assert first_finding.fingerprint == second_finding.fingerprint
+
+
+
+def test_empty_or_expired_capture_history_does_not_mark_unscanned_findings_stale(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    traffic.add(TrafficRecord("GET", "https://kept.example/", 200))
+    run_scan(traffic, store)
+    hsts = next(
+        item for item in store.list("open") if item.rule_id == "HDR-HSTS"
+    )
+    before = store.list("open")
+
+    empty_traffic = TrafficStore(tmp_path / "empty.sqlite3")
+    result = run_scan(empty_traffic, store)
+    assert result.completed
+    assert result.records_scanned == 0
+    assert store.list("open") == before
+    assert any(item.fingerprint == hsts.fingerprint for item in store.list("open"))

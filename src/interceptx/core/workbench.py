@@ -9,11 +9,16 @@ import base64
 import difflib
 import html
 import http.client
+import ssl
+import socket
 import json
 import re
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
+from interceptx.core.netpolicy import connect_socket
+from interceptx.core.scope import normalize_host
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 def _check_content_length(headers, body: bytes) -> None:
@@ -60,8 +65,25 @@ class HttpResponse:
         return "\r\n".join(head) + "\r\n\r\n" + self.body.decode("utf-8", errors="replace")
 
 
-def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000, max_request_bytes: int = 10_000_000) -> HttpResponse:
+def send_repeater_request(
+    request: HttpRequest,
+    scope,
+    *,
+    timeout: float = 15.0,
+    max_response_bytes: int = 10_000_000,
+    max_request_bytes: int = 10_000_000,
+    cancelled: Callable[[], bool] | None = None,
+    on_socket: Callable[[ssl.SSLSocket | socket.socket | None], None] | None = None,
+) -> HttpResponse:
     """Send one HTTP(S) request only after an explicit ScopeManager allow decision."""
+    if not isinstance(request.method, str) or not _TOKEN.fullmatch(request.method):
+        raise ValueError("Repeater method must be a valid HTTP token")
+    if not isinstance(request.url, str):
+        raise ValueError("Repeater URL must be a string")
+    if not isinstance(request.body, bytes):
+        raise ValueError("Repeater body must be bytes")
+    if type(timeout) not in {int, float} or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 and 300 seconds")
     parsed = urlsplit(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Repeater requires an absolute HTTP or HTTPS URL")
@@ -70,35 +92,112 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
     decision = scope.evaluate(request.url)
     if not decision.allowed:
         raise PermissionError(decision.reason)
-    if timeout <= 0 or max_response_bytes <= 0 or max_request_bytes <= 0:
-        raise ValueError("timeout and request/response limits must be positive")
+    if (
+        type(max_response_bytes) is not int
+        or type(max_request_bytes) is not int
+        or max_response_bytes <= 0
+        or max_request_bytes <= 0
+    ):
+        raise ValueError("request/response limits must be positive integers")
     if any(name.lower() in {"transfer-encoding", "connection", "proxy-connection"} for name, _ in request.headers):
         raise ValueError("Repeater manages transfer and connection headers")
     if any(not _TOKEN.fullmatch(name) or any((ord(ch) < 32 and ord(ch) != 9) or ord(ch) == 127 for ch in value) for name, value in request.headers):
         raise ValueError("invalid HTTP header")
+    host_headers = [value for name, value in request.headers if name.lower() == "host"]
+    if len(host_headers) > 1:
+        raise ValueError("duplicate Host headers are not permitted")
+    if host_headers:
+        try:
+            authority = urlsplit("//" + host_headers[0])
+            explicit_host_port = authority.port
+            host_port = explicit_host_port if explicit_host_port is not None else (
+                443 if parsed.scheme == "https" else 80
+            )
+            if (
+                authority.hostname is None
+                or authority.username is not None
+                or authority.password is not None
+                or authority.path or authority.query or authority.fragment
+                or normalize_host(authority.hostname) != decision.host
+                or host_port != port
+            ):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Host header must match the explicitly authorized URL") from None
+    lowered_names = [name.lower() for name, _ in request.headers]
+    if len(lowered_names) != len(set(lowered_names)):
+        raise ValueError("duplicate HTTP header names are not permitted")
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Repeater request cancelled")
     if len(request.body) > max_request_bytes:
         raise ValueError("request exceeds configured size limit")
     _check_content_length(request.headers, request.body)
     host = parsed.hostname
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    explicit_port = parsed.port
+    port = explicit_port if explicit_port is not None else (
+        443 if parsed.scheme == "https" else 80
+    )
+    if not 1 <= port <= 65535:
+        raise ValueError("Repeater URL port is outside the valid range")
     path = parsed.path or "/"
+    if any(ord(char) <= 32 or ord(char) == 127 for char in path + parsed.query):
+        raise ValueError("Repeater URL path contains an invalid control or whitespace character")
+    if any(ord(char) > 127 for char in path + parsed.query):
+        raise ValueError("Repeater URL path must use ASCII percent-encoding")
     if parsed.query:
         path += "?" + parsed.query
-    connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(host, port, timeout=timeout)
+    # Resolve and validate the complete DNS answer set, then connect to the
+    # selected sockaddr directly. Never hand the hostname to http.client for
+    # a second resolution after scope validation.
+    pinned_socket = connect_socket(
+        decision.host or host,
+        port,
+        allow_private=decision.allow_private,
+        allowed_private_networks=decision.private_networks,
+        timeout=timeout,
+    )
+    if on_socket is not None:
+        on_socket(pinned_socket)
+    connection = None
     try:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
+        if parsed.scheme == "https":
+            pinned_socket = ssl.create_default_context().wrap_socket(
+                pinned_socket, server_hostname=decision.host or host
+            )
+            if on_socket is not None:
+                on_socket(pinned_socket)
+        connection = http.client.HTTPConnection(host, port, timeout=timeout)
+        connection.sock = pinned_socket
         headers = {name: value for name, value in request.headers}
-        if not any(name.lower() == "host" for name in headers):
-            headers["Host"] = parsed.netloc
+        # Route authority is always derived from the normalized URL that passed scope.
+        normalized_authority = (
+            f"[{decision.host}]" if ":" in (decision.host or host) else (decision.host or host)
+        )
+        if parsed.port is not None:
+            normalized_authority += f":{port}"
+        headers["Host"] = normalized_authority
         headers["Connection"] = "close"
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         connection.request(request.method.upper(), path, body=request.body, headers=headers)
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         response = connection.getresponse()
         body = response.read(max_response_bytes + 1)
         if len(body) > max_response_bytes:
             raise ValueError("response exceeds configured size limit")
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Repeater request cancelled")
         return HttpResponse(response.status, response.reason, tuple(response.getheaders()), body)
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
+        else:
+            pinned_socket.close()
+        if on_socket is not None:
+            on_socket(None)
 
 def decode_value(value: str, encoding: str) -> str:
     """Decode supported text encodings; JWT payloads are decoded, never verified."""

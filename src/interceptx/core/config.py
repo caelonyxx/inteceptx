@@ -34,7 +34,7 @@ class AppConfig:
             raise ValueError("max_history_entries must be an integer")
         if not isinstance(self.log_level, str):
             raise ValueError("log_level must be a string")
-        if self.proxy_host not in {"127.0.0.1", "::1", "localhost"}:
+        if self.proxy_host not in {"127.0.0.1", "::1"}:
             raise ValueError("The initial proxy may only bind to loopback addresses")
         if not 1 <= self.proxy_port <= 65535:
             raise ValueError("proxy_port must be between 1 and 65535")
