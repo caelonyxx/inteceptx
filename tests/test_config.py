@@ -48,3 +48,23 @@ def test_wrong_config_types_are_rejected(tmp_path):
     path.write_text(json.dumps({"proxy_port": "8080"}), encoding="utf-8")
     with pytest.raises(ValueError, match="proxy_port must be an integer"):
         load_config(path)
+
+
+def test_windows_config_path_does_not_require_os_uname(monkeypatch, tmp_path):
+    import interceptx.core.config as config_module
+
+    monkeypatch.setattr(config_module.os, "name", "nt")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert config_module.config_path() == tmp_path / "Roaming" / "InterceptX" / "config.json"
+
+
+def test_saved_config_has_restrictive_permissions_on_posix(tmp_path):
+    import os
+    import stat
+
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are not available on Windows")
+    path = tmp_path / "private" / "config.json"
+    save_config(AppConfig(), path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
