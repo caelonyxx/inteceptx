@@ -1,6 +1,8 @@
 import asyncio
 import ssl
 
+import pytest
+
 from interceptx.core.certificates import CertificateAuthority
 
 from interceptx.core.proxy import ProxyServer
