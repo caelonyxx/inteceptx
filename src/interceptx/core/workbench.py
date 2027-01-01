@@ -8,10 +8,11 @@ from __future__ import annotations
 import base64
 import difflib
 import html
+import http.client
 import json
 import struct
 from dataclasses import dataclass
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +37,57 @@ class HttpRequest:
         head.append("Connection: close")
         return ("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + self.body
 
+
+
+@dataclass(frozen=True, slots=True)
+class HttpResponse:
+    status: int
+    reason: str
+    headers: tuple[tuple[str, str], ...]
+    body: bytes
+
+    def to_text(self) -> str:
+        head = [f"HTTP/1.1 {self.status} {self.reason}"]
+        head.extend(f"{name}: {value}" for name, value in self.headers)
+        return "\\r\\n".join(head) + "\\r\\n\\r\\n" + self.body.decode("utf-8", errors="replace")
+
+
+def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000) -> HttpResponse:
+    """Send one HTTP(S) request only after an explicit ScopeManager allow decision."""
+    parsed = urlsplit(request.url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Repeater requires an absolute HTTP or HTTPS URL")
+    if parsed.username is not None or parsed.password is not None or parsed.fragment:
+        raise ValueError("URL credentials and fragments are not permitted")
+    decision = scope.evaluate(request.url)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    if timeout <= 0 or max_response_bytes <= 0:
+        raise ValueError("timeout and response limit must be positive")
+    if any(name.lower() in {"transfer-encoding", "connection", "proxy-connection"} for name, _ in request.headers):
+        raise ValueError("Repeater manages transfer and connection headers")
+    if any(not name or any(ch in name + value for ch in "\\r\\n") for name, value in request.headers):
+        raise ValueError("invalid HTTP header")
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    connection = connection_type(host, port, timeout=timeout)
+    try:
+        headers = {name: value for name, value in request.headers}
+        if not any(name.lower() == "host" for name in headers):
+            headers["Host"] = parsed.netloc
+        headers["Connection"] = "close"
+        connection.request(request.method.upper(), path, body=request.body, headers=headers)
+        response = connection.getresponse()
+        body = response.read(max_response_bytes + 1)
+        if len(body) > max_response_bytes:
+            raise ValueError("response exceeds configured size limit")
+        return HttpResponse(response.status, response.reason, tuple(response.getheaders()), body)
+    finally:
+        connection.close()
 
 def decode_value(value: str, encoding: str) -> str:
     """Decode supported text encodings; JWT payloads are decoded, never verified."""
