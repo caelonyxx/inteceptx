@@ -228,7 +228,10 @@ class ProxyServer:
             raise ProxyError(f"{exc.status} {exc.reason}") from None
         if is_chunked:
             try:
-                return await asyncio.wait_for(\n                    read_chunked(reader, self.max_body_bytes, self.io_timeout),\n                    timeout=self.io_timeout,\n                ), True
+                return await asyncio.wait_for(
+                    read_chunked(reader, self.max_body_bytes, self.io_timeout),
+                    timeout=self.io_timeout,
+                ), True
             except FramingError as exc:
                 raise ProxyError(f"{exc.status} {exc.reason}") from None
         if length is None:
