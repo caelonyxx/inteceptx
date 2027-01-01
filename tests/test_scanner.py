@@ -208,3 +208,21 @@ def test_scanner_cancellation_leaves_findings_unchanged(tmp_path):
     result = run_scan(traffic, store, lambda: True)
     assert not result.completed
     assert store.list() == before
+
+
+
+def test_finding_fingerprint_is_stable_when_evidence_changes():
+    first = analyze_response(
+        "https://example.test/",
+        200,
+        HTML + (("Set-Cookie", "session=one"),),
+    )
+    second = analyze_response(
+        "https://example.test/",
+        200,
+        HTML + (("Set-Cookie", "session=two"),),
+    )
+    first_cookie = next(item for item in first if item.rule_id == "COOKIE-SECURE")
+    second_cookie = next(item for item in second if item.rule_id == "COOKIE-SECURE")
+    assert first_cookie.evidence != second_cookie.evidence
+    assert first_cookie.fingerprint == second_cookie.fingerprint
