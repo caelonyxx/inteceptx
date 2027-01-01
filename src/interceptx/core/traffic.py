@@ -31,7 +31,7 @@ _SENSITIVE_NAME = re.compile(
     r"authorization|session([-_]?id)?|sid|pwd)$", re.I
 )
 _SECRET_TEXT = re.compile(
-    r"(pass(word|wd)?|secret|token|api[-_]?key)[\"']?\\s*[=:>]|eyJ[\\w-]{10,}\\.", re.I
+    r"(password|secret|token|api[_-]?key).{0,3}[=:>]|eyJ[A-Za-z0-9_-]{10,}\\.", re.I
 )
 
 
@@ -75,7 +75,7 @@ def _redact_body(headers: Iterable[tuple[str, str]], body: bytes) -> bytes:
             return json.dumps(_redact_json(json.loads(text))).encode()
         if kind == "application/x-www-form-urlencoded":
             return _redact_pairs(text).encode()
-    except (ValueError, RecursionError):
+    except (ValueError, UnicodeError, RecursionError):
         return omitted
     return omitted if _SECRET_TEXT.search(text) else body
 
