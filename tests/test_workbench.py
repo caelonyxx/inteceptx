@@ -1,9 +1,14 @@
 import base64
 
 import pytest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
+from interceptx.core.scope import ScopeManager, ScopeRule
 
 from interceptx.core.workbench import (
     HttpRequest,
+    send_repeater_request,
     compare_text,
     decode_value,
     decode_websocket_frame,
@@ -77,3 +82,73 @@ def test_websocket_rejects_bad_mask_and_truncated_frames():
         encode_websocket_frame(b"x", mask=b"bad")
     with pytest.raises(ValueError, match="incomplete"):
         decode_websocket_frame(b"\x81")
+
+
+
+def test_repeater_sends_editable_request_only_to_explicitly_scoped_target():
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = self.rfile.read(length)
+            self.send_response(201)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(self.path.encode() + b":" + payload)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        request = HttpRequest(
+            "POST", f"http://127.0.0.1:{port}/echo?q=1",
+            (("Content-Type", "text/plain"),), b"edited",
+        )
+        response = send_repeater_request(request, scope)
+        assert response.status == 201
+        assert response.body == b"/echo?q=1:edited"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_repeater_denies_out_of_scope_destination_before_network_access():
+    scope = ScopeManager()
+    request = HttpRequest("GET", "http://127.0.0.1:9/private")
+    with pytest.raises(PermissionError, match="not explicitly authorized"):
+        send_repeater_request(request, scope)
+
+
+def test_repeater_response_size_limit_is_enforced():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "20")
+            self.end_headers()
+            self.wfile.write(b"x" * 20)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        with pytest.raises(ValueError, match="response exceeds"):
+            send_repeater_request(
+                HttpRequest("GET", f"http://127.0.0.1:{port}/"), scope,
+                max_response_bytes=10,
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
