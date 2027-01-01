@@ -20,7 +20,7 @@ async def _with_proxy(origin, scenario, **options):
     server = await asyncio.start_server(origin, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     scope = ScopeManager()
-    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+    scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
     proxy = ProxyServer(scope, port=0, io_timeout=3, **options)
     reader, writer = await asyncio.open_connection(*await proxy.start())
     try:
@@ -156,7 +156,7 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
         server = await asyncio.start_server(origin, "127.0.0.1", 0, ssl=context)
         port = server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port})))
+        scope.add_rule(ScopeRule("127.0.0.1", frozenset({port}), allow_private=True))
         proxy = ProxyServer(
             scope, port=0, io_timeout=3, certificate_authority=ca, ca_password=password,
             intercept_https=True,
