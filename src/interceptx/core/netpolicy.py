@@ -45,9 +45,24 @@ def _address_key(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 
 def _permitted(address_text: str, allow_private: bool) -> bool:
     address = _address_key(address_text)
-    if address.is_multicast or address.is_unspecified or address.is_link_local or address.is_reserved:
+    if (
+        address.is_multicast
+        or address.is_unspecified
+        or address.is_link_local
+        or address.is_reserved
+    ):
         return False
-    if address.is_loopback or address.is_private:
+    if address.is_loopback:
+        return allow_private
+    if isinstance(address, ipaddress.IPv4Address):
+        private_networks = (
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+        )
+    else:
+        private_networks = (ipaddress.ip_network("fc00::/7"),)
+    if any(address in network for network in private_networks):
         return allow_private
     return address.is_global
 
@@ -128,9 +143,9 @@ async def _resolve_records_async(host: str, port: int, timeout: float) -> list[t
         socket.getaddrinfo,
         host,
         port,
-        socket.AF_UNSPEC,
-        socket.SOCK_STREAM,
-        socket.IPPROTO_TCP,
+        family=socket.AF_UNSPEC,
+        type=socket.SOCK_STREAM,
+        proto=socket.IPPROTO_TCP,
     )
     wrapped = asyncio.wrap_future(future, loop=loop)
     try:
