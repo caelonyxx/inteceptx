@@ -62,6 +62,8 @@ class ScopeRule:
     def __post_init__(self) -> None:
         normalized = normalize_host(self.host)
         object.__setattr__(self, "host", normalized)
+        if type(self.include_subdomains) is not bool or type(self.allow_private) is not bool:
+            raise ValueError("scope flags must be booleans")
         object.__setattr__(
             self, "private_networks", _normalize_private_networks(self.private_networks)
         )
