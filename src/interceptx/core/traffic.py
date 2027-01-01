@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from collections.abc import Iterable
 
 _REDACTED = "[REDACTED]"
 _SENSITIVE_HEADERS = {
