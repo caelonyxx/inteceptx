@@ -12,8 +12,8 @@ from interceptx.core.traffic import TrafficStore
 
 async def _run(directory: Path) -> None:
     async def origin(reader, writer):
-        await reader.readuntil(b"\\r\\n\\r\\n")
-        writer.write(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok")
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         await writer.drain()
         writer.close()
 
@@ -25,7 +25,7 @@ async def _run(directory: Path) -> None:
     proxy = ProxyServer(scope, port=0, traffic_store=store)
     try:
         reader, writer = await asyncio.open_connection(*await proxy.start())
-        writer.write(f"GET http://127.0.0.1:{port}/ HTTP/1.1\\r\\nConnection: close\\r\\n\\r\\n".encode())
+        writer.write(f"GET http://127.0.0.1:{port}/ HTTP/1.1\r\nConnection: close\r\n\r\n".encode())
         response = await reader.read()
         writer.close()
         if not response.endswith(b"ok") or store.count() != 1:
