@@ -202,13 +202,10 @@ def test_chunked_request_body_is_decoded_before_forwarding():
     asyncio.run(scenario())
 
 
-def test_proxy_refuses_non_loopback_listener():
-    try:
-        ProxyServer(ScopeManager(), host="0.0.0.0")
-    except ValueError as exc:
-        assert "loopback" in str(exc)
-    else:
-        raise AssertionError("non-loopback proxy binding was accepted")
+@pytest.mark.parametrize("host", ["0.0.0.0", "localhost", "example.test"])
+def test_proxy_refuses_non_literal_loopback_listener(host):
+    with pytest.raises(ValueError, match="loopback"):
+        ProxyServer(ScopeManager(), host=host)
 
 
 def test_http_forwarding_persists_redacted_traffic(tmp_path):
