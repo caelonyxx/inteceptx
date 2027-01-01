@@ -176,7 +176,14 @@ class ScopeManager:
             if not parsed.hostname:
                 return ScopeDecision(False, "URL has no hostname")
             host = normalize_host(parsed.hostname)
-            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            explicit_port = parsed.port
+            port = (
+                explicit_port
+                if explicit_port is not None
+                else (443 if parsed.scheme.lower() == "https" else 80)
+            )
+            if not 1 <= port <= 65535:
+                return ScopeDecision(False, "Invalid destination port", host, port)
         except (ValueError, UnicodeError):
             return ScopeDecision(False, "Malformed URL or invalid host/port")
 
