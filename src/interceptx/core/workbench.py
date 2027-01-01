@@ -1,0 +1,160 @@
+"""Core utilities for Repeater, Decoder, Comparer, and WebSocket tooling.
+
+These primitives are transport-independent so the desktop UI and automated tests
+share the same parsing and transformation behavior.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import difflib
+import html
+import json
+import struct
+from dataclasses import dataclass
+from urllib.parse import quote, unquote
+
+
+@dataclass(frozen=True, slots=True)
+class HttpRequest:
+    method: str
+    url: str
+    headers: tuple[tuple[str, str], ...] = ()
+    body: bytes = b""
+
+    def to_bytes(self) -> bytes:
+        if not self.method or any(ch.isspace() for ch in self.method):
+            raise ValueError("invalid HTTP method")
+        if "\r" in self.url or "\n" in self.url:
+            raise ValueError("invalid request target")
+        head = [f"{self.method.upper()} {self.url} HTTP/1.1"]
+        for name, value in self.headers:
+            if not name or any(ch in name + value for ch in "\r\n"):
+                raise ValueError("invalid HTTP header")
+            head.append(f"{name}: {value}")
+        if not any(name.lower() == "content-length" for name, _ in self.headers):
+            head.append(f"Content-Length: {len(self.body)}")
+        head.append("Connection: close")
+        return ("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + self.body
+
+
+def decode_value(value: str, encoding: str) -> str:
+    """Decode supported text encodings; JWT payloads are decoded, never verified."""
+    if encoding == "base64":
+        return base64.b64decode(value, validate=True).decode("utf-8")
+    if encoding == "base64url":
+        padded = value + "=" * (-len(value) % 4)
+        return base64.urlsafe_b64decode(padded).decode("utf-8")
+    if encoding == "hex":
+        return bytes.fromhex(value).decode("utf-8")
+    if encoding == "url":
+        return unquote(value)
+    if encoding == "html":
+        return html.unescape(value)
+    if encoding == "jwt":
+        parts = value.split(".")
+        if len(parts) != 3:
+            raise ValueError("JWT must contain three segments")
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        return json.dumps(json.loads(base64.urlsafe_b64decode(padded)), indent=2)
+    raise ValueError(f"unsupported encoding: {encoding}")
+
+
+def encode_value(value: str, encoding: str) -> str:
+    raw = value.encode("utf-8")
+    if encoding == "base64":
+        return base64.b64encode(raw).decode("ascii")
+    if encoding == "base64url":
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    if encoding == "hex":
+        return raw.hex()
+    if encoding == "url":
+        return quote(value, safe="")
+    if encoding == "html":
+        return html.escape(value)
+    raise ValueError(f"unsupported encoding: {encoding}")
+
+
+def compare_text(left: str, right: str, left_name: str = "Original",
+                 right_name: str = "Modified") -> str:
+    """Return a unified line diff between two messages."""
+    return "".join(difflib.unified_diff(
+        left.splitlines(keepends=True), right.splitlines(keepends=True),
+        fromfile=left_name, tofile=right_name,
+    ))
+
+
+@dataclass(frozen=True, slots=True)
+class WebSocketFrame:
+    fin: bool
+    opcode: int
+    payload: bytes
+    masked: bool
+
+
+def encode_websocket_frame(payload: bytes, opcode: int = 1, *, fin: bool = True,
+                           mask: bytes | None = None) -> bytes:
+    """Encode an RFC 6455 frame. Supply a four-byte mask for client frames."""
+    if opcode not in {0, 1, 2, 8, 9, 10}:
+        raise ValueError("reserved or unsupported WebSocket opcode")
+    if opcode >= 8 and (not fin or len(payload) > 125):
+        raise ValueError("invalid WebSocket control frame")
+    first = (0x80 if fin else 0) | opcode
+    masked = mask is not None
+    if masked and len(mask) != 4:
+        raise ValueError("WebSocket mask must be exactly four bytes")
+    length = len(payload)
+    second = (0x80 if masked else 0)
+    if length < 126:
+        header = bytes((first, second | length))
+    elif length <= 65535:
+        header = bytes((first, second | 126)) + struct.pack("!H", length)
+    else:
+        header = bytes((first, second | 127)) + struct.pack("!Q", length)
+    if mask is None:
+        return header + payload
+    transformed = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return header + mask + transformed
+
+
+def decode_websocket_frame(data: bytes, *, expect_masked: bool | None = None) -> WebSocketFrame:
+    """Decode one complete frame and reject malformed lengths or masking."""
+    if len(data) < 2:
+        raise ValueError("incomplete WebSocket frame")
+    first, second = data[0], data[1]
+    fin, opcode = bool(first & 0x80), first & 0x0F
+    if first & 0x70 or opcode not in {0, 1, 2, 8, 9, 10}:
+        raise ValueError("invalid WebSocket frame flags or opcode")
+    masked, length = bool(second & 0x80), second & 0x7F
+    if expect_masked is not None and masked != expect_masked:
+        raise ValueError("unexpected WebSocket masking")
+    offset = 2
+    if length == 126:
+        if len(data) < offset + 2:
+            raise ValueError("incomplete WebSocket length")
+        length = struct.unpack("!H", data[offset:offset + 2])[0]
+        if length < 126:
+            raise ValueError("non-canonical WebSocket length")
+        offset += 2
+    elif length == 127:
+        if len(data) < offset + 8:
+            raise ValueError("incomplete WebSocket length")
+        length = struct.unpack("!Q", data[offset:offset + 8])[0]
+        if length < 65536 or length >> 63:
+            raise ValueError("invalid WebSocket 64-bit length")
+        offset += 8
+    if masked:
+        if len(data) < offset + 4:
+            raise ValueError("incomplete WebSocket mask")
+        mask = data[offset:offset + 4]
+        offset += 4
+    else:
+        mask = b""
+    if len(data) != offset + length:
+        raise ValueError("frame length does not match supplied data")
+    payload = data[offset:]
+    if masked:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    if opcode >= 8 and (not fin or length > 125):
+        raise ValueError("invalid WebSocket control frame")
+    return WebSocketFrame(fin, opcode, payload, masked)
