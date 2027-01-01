@@ -133,8 +133,14 @@ def test_connect_socket_uses_the_validated_sockaddr(monkeypatch):
 
 def test_proxy_blocks_dns_rebinding_before_opening_upstream(monkeypatch):
     async def scenario():
+        original_getaddrinfo = socket.getaddrinfo
+
         def resolver(host, port, **kwargs):
-            return _answers("93.184.216.34", "127.0.0.1")(host, port, **kwargs)
+            if host == "rebind.test":
+                return _answers("93.184.216.34", "127.0.0.1")(
+                    host, port, **kwargs
+                )
+            return original_getaddrinfo(host, port, **kwargs)
 
         monkeypatch.setattr(socket, "getaddrinfo", resolver)
         scope = ScopeManager()
