@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -49,7 +50,7 @@ def config_path() -> Path:
     """Return the platform-appropriate per-user configuration path."""
     if os.name == "nt":
         root = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-    elif os.uname().sysname == "Darwin":
+    elif sys.platform == "darwin":
         root = Path.home() / "Library" / "Application Support"
     else:
         root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
@@ -81,11 +82,25 @@ def save_config(config: AppConfig, path: Path | None = None) -> Path:
     """Atomically persist configuration with user-only permissions where supported."""
     target = path or config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(asdict(config), indent=2) + "\n", encoding="utf-8")
     try:
-        temporary.chmod(0o600)
+        target.parent.chmod(0o700)
     except OSError:
         pass
-    temporary.replace(target)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\\n") as stream:
+            try:
+                os.chmod(temporary, 0o600)
+            except OSError:
+                pass
+            stream.write(json.dumps(asdict(config), indent=2) + "\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+        try:
+            target.chmod(0o600)
+        except OSError:
+            pass
+    finally:
+        temporary.unlink(missing_ok=True)
     return target
