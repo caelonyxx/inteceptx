@@ -11,6 +11,7 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -207,16 +208,21 @@ class FindingsStore:
                     (fingerprint,rule_id,title,severity,url,evidence,recommendation,status,first_seen,last_seen)
                     VALUES (?,?,?,?,?,?,?,'open',?,?)
                     ON CONFLICT(fingerprint) DO UPDATE SET
+                    title=excluded.title,
+                    severity=excluded.severity,
+                    url=excluded.url,
                     last_seen=excluded.last_seen,
                     evidence=excluded.evidence,
-                    recommendation=excluded.recommendation""",
+                    recommendation=excluded.recommendation,
+                    status=CASE WHEN findings.status='not_observed'
+                                THEN 'open' ELSE findings.status END""",
                     (item.fingerprint,item.rule_id,item.title,item.severity,item.url,
                      item.evidence,item.recommendation,now,now))
             db.commit()
         return len(findings)
 
     def list(self, status: str | None = None) -> list[Finding]:
-        if status is not None and status not in {"open", "accepted", "fixed"}:
+        if status is not None and status not in {"open", "accepted", "fixed", "not_observed"}:
             raise ValueError("invalid finding status")
         query = "SELECT id,fingerprint,rule_id,title,severity,url,evidence,recommendation,status,first_seen,last_seen FROM findings"
         args: tuple[object, ...] = ()
@@ -237,3 +243,135 @@ class FindingsStore:
             if cursor.rowcount != 1:
                 raise KeyError(f"finding {finding_id} does not exist")
             db.commit()
+
+
+    def apply_scan(self, findings: list[Finding]) -> tuple[int, int]:
+        """Atomically upsert current findings and mark previously-open findings stale."""
+        now = time.time()
+        observed = {item.fingerprint for item in findings}
+        rows = [
+            (
+                item.fingerprint,
+                item.rule_id,
+                item.title,
+                item.severity,
+                item.url,
+                item.evidence,
+                item.recommendation,
+                now,
+                now,
+            )
+            for item in findings
+        ]
+        with closing(sqlite3.connect(self.path, timeout=5.0)) as db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS scan_observed "
+                "(fingerprint TEXT PRIMARY KEY)"
+            )
+            db.execute("DELETE FROM scan_observed")
+            db.executemany(
+                "INSERT INTO scan_observed(fingerprint) VALUES (?)",
+                ((fingerprint,) for fingerprint in observed),
+            )
+            db.executemany(
+                """
+                INSERT INTO findings (
+                    fingerprint, rule_id, title, severity, url, evidence,
+                    recommendation, status, first_seen, last_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+                ON CONFLICT(fingerprint) DO UPDATE SET
+                    title=excluded.title,
+                    severity=excluded.severity,
+                    url=excluded.url,
+                    evidence=excluded.evidence,
+                    recommendation=excluded.recommendation,
+                    last_seen=excluded.last_seen,
+                    status=CASE
+                        WHEN findings.status='not_observed' THEN 'open'
+                        ELSE findings.status
+                    END
+                """,
+                rows,
+            )
+            stale_cursor = db.execute(
+                """
+                UPDATE findings
+                SET status='not_observed'
+                WHERE status='open'
+                  AND fingerprint NOT IN (SELECT fingerprint FROM scan_observed)
+                """
+            )
+            db.commit()
+            return len(findings), int(stale_cursor.rowcount)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanResult:
+    """Outcome of a passive scan of the latest response per URL."""
+
+    completed: bool
+    records_scanned: int
+    findings_observed: int
+    stale_findings: int = 0
+
+
+def run_scan(
+    traffic: "TrafficStore",
+    findings_store: FindingsStore,
+    cancelled: Callable[[], bool] | None = None,
+    *,
+    page_size: int = 1000,
+) -> ScanResult:
+    """Analyze the latest captured response per URL and reconcile stale findings.
+
+    The scanner is passive: it never opens a network connection. Pagination reads
+    the entire retained traffic history, while only the newest response for each
+    canonical stored URL contributes to the current assessment. Cancellation is
+    checked throughout and leaves the findings database untouched.
+    """
+    if type(page_size) is not int or not 1 <= page_size <= 1000:
+        raise ValueError("page_size must be between 1 and 1000")
+
+    def is_cancelled() -> bool:
+        return cancelled is not None and bool(cancelled())
+
+    if is_cancelled():
+        return ScanResult(False, 0, 0)
+
+    latest_by_url = {}
+    offset = 0
+    while True:
+        if is_cancelled():
+            return ScanResult(False, len(latest_by_url), 0)
+        page = traffic.list(limit=page_size, offset=offset)
+        if not page:
+            break
+        for record in page:
+            if is_cancelled():
+                return ScanResult(False, len(latest_by_url), 0)
+            if record.url not in latest_by_url:
+                latest_by_url[record.url] = record
+        offset += len(page)
+        if len(page) < page_size:
+            break
+
+    observed: list[Finding] = []
+    for record in latest_by_url.values():
+        if is_cancelled():
+            return ScanResult(False, len(latest_by_url), 0)
+        observed.extend(
+            analyze_response(
+                record.url,
+                record.status_code,
+                record.response_headers,
+                record.response_body,
+            )
+        )
+
+    if is_cancelled():
+        return ScanResult(False, len(latest_by_url), len(observed))
+
+    observed_count, stale_count = findings_store.apply_scan(observed)
+    return ScanResult(True, len(latest_by_url), observed_count, stale_count)
