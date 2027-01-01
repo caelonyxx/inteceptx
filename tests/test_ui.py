@@ -118,3 +118,30 @@ def test_comparer_reports_identical_and_changed_messages():
     assert "Differences found" in summary.text()
     window.close()
     app.processEvents()
+
+
+
+def test_scanner_page_scans_history_and_manages_findings(tmp_path):
+    from PySide6.QtWidgets import QPushButton
+
+    app = QApplication.instance() or QApplication([])
+    store = TrafficStore(tmp_path / "traffic.sqlite3")
+    store.add(TrafficRecord(
+        method="GET", url="https://example.test/account", status_code=200,
+        response_headers=(("Set-Cookie", "session=abc; Path=/"),),
+        response_body=b"ok",
+    ))
+    window = MainWindow(store)
+    window.navigation.setCurrentRow(8)
+    scan = next(button for button in window.findChildren(QPushButton)
+                if button.text() == "Scan captured responses")
+    scan.click()
+    assert window.scanner_table is not None
+    assert window.scanner_table.rowCount() >= 5
+    window.scanner_table.selectRow(0)
+    accept = next(button for button in window.findChildren(QPushButton)
+                  if button.text() == "Accept risk")
+    accept.click()
+    assert any(item.status == "accepted" for item in window.findings_store.list())
+    window.close()
+    app.processEvents()
