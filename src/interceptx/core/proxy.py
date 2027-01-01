@@ -45,6 +45,7 @@ class ProxyServer:
         certificate_authority: CertificateAuthority | None = None,
         ca_password: str | None = None,
         intercept_https: bool = False,
+        upstream_ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         if host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("Proxy listener must bind to loopback")
@@ -62,6 +63,7 @@ class ProxyServer:
         self.certificate_authority = certificate_authority
         self.ca_password = ca_password
         self.intercept_https = intercept_https
+        self.upstream_ssl_context = upstream_ssl_context or ssl.create_default_context()
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
@@ -227,7 +229,7 @@ class ProxyServer:
         started_at = time.perf_counter()
         try:
             upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=ssl.create_default_context() if scheme == "https" else None, server_hostname=host if scheme == "https" else None), timeout=self.connect_timeout
+                asyncio.open_connection(host, port, ssl=self.upstream_ssl_context if scheme == "https" else None, server_hostname=host if scheme == "https" else None), timeout=self.connect_timeout
             )
         except OSError:
             raise ProxyError("502 Bad Gateway") from None
