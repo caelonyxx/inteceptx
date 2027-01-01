@@ -165,10 +165,10 @@ def test_proxy_refuses_non_loopback_listener():
 def test_http_forwarding_persists_redacted_traffic(tmp_path):
     async def scenario():
         async def origin(reader, writer):
-            await reader.readuntil(b"\\r\\n\\r\\n")
+            await reader.readuntil(b"\r\n\r\n")
             writer.write(
-                b"HTTP/1.1 201 Created\\r\\nContent-Length: 2\\r\\n"
-                b"Set-Cookie: session=private\\r\\nConnection: close\\r\\n\\r\\nok"
+                b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n"
+                b"Set-Cookie: session=private\r\nConnection: close\r\n\r\nok"
             )
             await writer.drain()
             writer.close()
