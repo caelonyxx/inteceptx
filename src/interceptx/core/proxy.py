@@ -8,6 +8,7 @@ are deliberately isolated to one request per connection.
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import ssl
 import time
