@@ -10,6 +10,7 @@ import asyncio
 import concurrent.futures
 import ipaddress
 import socket
+import ssl
 from dataclasses import dataclass
 from typing import Any
 
@@ -102,9 +103,9 @@ def _resolve_records(host: str, port: int, timeout: float) -> list[tuple[Any, ..
         socket.getaddrinfo,
         host,
         port,
-        socket.AF_UNSPEC,
-        socket.SOCK_STREAM,
-        socket.IPPROTO_TCP,
+        family=socket.AF_UNSPEC,
+        type=socket.SOCK_STREAM,
+        proto=socket.IPPROTO_TCP,
     )
     try:
         return future.result(timeout=timeout)
@@ -219,7 +220,7 @@ async def open_connection(
         except asyncio.CancelledError:
             sock.close()
             raise
-        except (OSError, asyncio.TimeoutError, ssl_error_types()) as exc:
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
             last_error = exc
             sock.close()
 
@@ -227,8 +228,3 @@ async def open_connection(
         raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
     raise OSError(f"Could not connect to validated address for {host}:{port}") from last_error
 
-
-def ssl_error_types():
-    # Imported lazily to keep the resolver usable without constructing TLS state.
-    import ssl
-    return ssl.SSLError
