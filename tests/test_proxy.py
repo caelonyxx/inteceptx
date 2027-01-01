@@ -1,4 +1,7 @@
 import asyncio
+import ssl
+
+from interceptx.core.certificates import CertificateAuthority
 
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.scope import ScopeManager, ScopeRule
@@ -199,6 +202,70 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
             assert records[0].request_headers[0] == ("Authorization", "[REDACTED]")
             assert ("Set-Cookie", "[REDACTED]") in records[0].response_headers
             assert records[0].response_body == b"ok"
+        finally:
+            await proxy.stop()
+            origin_server.close()
+            await origin_server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
+    async def scenario():
+        password = "local-test-password-123"
+        ca = CertificateAuthority(tmp_path / "ca")
+        ca.create(password)
+        leaf = ca.issue_host_certificate("127.0.0.1", password)
+        origin_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        origin_context.load_cert_chain(
+            str(leaf.certificate_path), str(leaf.private_key_path), password=password
+        )
+        upstream_context = ssl.create_default_context(cafile=str(ca.certificate_path))
+        client_context = ssl.create_default_context(cafile=str(ca.certificate_path))
+
+        async def origin(reader, writer):
+            await reader.readuntil(b"\\r\\n\\r\\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n"
+                b"Connection: close\\r\\n\\r\\nhello"
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        origin_server = await asyncio.start_server(
+            origin, "127.0.0.1", 0, ssl=origin_context
+        )
+        origin_port = origin_server.sockets[0].getsockname()[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        store = TrafficStore(tmp_path / "https-history.sqlite3")
+        proxy = ProxyServer(
+            scope, port=0, traffic_store=store, certificate_authority=ca,
+            ca_password=password, intercept_https=True, upstream_ssl_context=upstream_context,
+        )
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                f"CONNECT 127.0.0.1:{origin_port} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n".encode()
+            )
+            await writer.drain()
+            assert (await reader.readuntil(b"\\r\\n\\r\\n")).startswith(
+                b"HTTP/1.1 200 Connection Established"
+            )
+            await writer.start_tls(client_context, server_hostname="127.0.0.1")
+            writer.write(b"GET /secure HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n")
+            await writer.drain()
+            response = await reader.read()
+            assert response.startswith(b"HTTP/1.1 200 OK")
+            assert response.endswith(b"hello")
+            records = store.list()
+            assert len(records) == 1
+            assert records[0].url == f"https://127.0.0.1:{origin_port}/secure"
+            assert records[0].status_code == 200
+            writer.close()
+            await writer.wait_closed()
         finally:
             await proxy.stop()
             origin_server.close()
