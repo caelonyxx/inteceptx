@@ -232,8 +232,10 @@ def resolve(
     allowed_private_networks: tuple[str, ...] | list[str] = (),
 ) -> list[str]:
     """Resolve and validate all DNS answers (synchronous compatibility API)."""
-    records = _resolve_records(host, port, timeout)
+    if type(allow_private) is not bool:
+        raise ValueError("allow_private must be a boolean")
     networks = _normalize_allowed_networks(allowed_private_networks)
+    records = _resolve_records(host, port, timeout)
     addresses = _validate_records(
         records,
         host=host,
@@ -252,9 +254,11 @@ def connect_socket(
     timeout: float = 10.0,
 ) -> socket.socket:
     """Connect to one validated sockaddr without performing a second DNS lookup."""
+    if type(allow_private) is not bool:
+        raise ValueError("allow_private must be a boolean")
+    networks = _normalize_allowed_networks(allowed_private_networks)
     deadline = time.monotonic() + timeout
     records = _resolve_records(host, port, timeout)
-    networks = _normalize_allowed_networks(allowed_private_networks)
     candidates = _validate_records(
         records,
         host=host,
@@ -263,13 +267,14 @@ def connect_socket(
     )
     last_error: OSError | None = None
 
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
+        attempt_timeout = remaining / (len(candidates) - index)
         sock = socket.socket(candidate.family, candidate.socktype, candidate.proto)
         try:
-            sock.settimeout(remaining)
+            sock.settimeout(attempt_timeout)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             sock.connect(candidate.sockaddr)
             return sock
@@ -299,10 +304,12 @@ async def open_connection(
         or not ssl_context.check_hostname
     ):
         raise ValueError("upstream TLS must require CA and hostname verification")
+    if type(allow_private) is not bool:
+        raise ValueError("allow_private must be a boolean")
+    networks = _normalize_allowed_networks(allowed_private_networks)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     records = await _resolve_records_async(host, port, timeout)
-    networks = _normalize_allowed_networks(allowed_private_networks)
     candidates = _validate_records(
         records,
         host=host,
@@ -311,15 +318,18 @@ async def open_connection(
     )
     last_error: BaseException | None = None
 
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
+        attempt_timeout = remaining / (len(candidates) - index)
         sock = socket.socket(candidate.family, candidate.socktype, candidate.proto)
         sock.setblocking(False)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            await asyncio.wait_for(loop.sock_connect(sock, candidate.sockaddr), timeout=remaining)
+            await asyncio.wait_for(
+                loop.sock_connect(sock, candidate.sockaddr), timeout=attempt_timeout
+            )
             if ssl_context is None:
                 result = await asyncio.open_connection(sock=sock)
             else:
