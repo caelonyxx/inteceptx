@@ -2,7 +2,7 @@
 
 A Python desktop workbench for HTTP/S interception and authorized web application security testing.
 
-> **Development status:** Stage 2 is in progress. Implemented foundations include the desktop shell, validated configuration, rotating logging, encrypted local testing CA manager, scope-checked HTTP forwarding, loopback-only CONNECT tunnelling, and a bounded SQLite traffic store with sensitive-header redaction. Opt-in TLS interception is implemented in the proxy core and is undergoing end-to-end CI qualification. The desktop proxy controls and CA-password workflow are not yet wired into the UI. Repeater request construction/serialization, Decoder transforms, Comparer unified diffs, and WebSocket frame encode/decode primitives now have core implementations and desktop workbench pages. Repeater currently previews serialized requests; sending through the scoped proxy is not yet wired into the page.
+> **Development status:** Stage 2 is in progress. Implemented foundations include the desktop shell, validated configuration, rotating logging, encrypted local testing CA manager, scope-checked HTTP forwarding, loopback-only CONNECT tunnelling, and a bounded SQLite traffic store with sensitive-header redaction. Opt-in TLS interception is implemented in the proxy core and is undergoing end-to-end CI qualification. The desktop proxy controls and CA-password workflow are not yet wired into the UI. Repeater now has editable HTTP method, URL, headers, and body; asynchronous HTTP/HTTPS replay; explicit per-host/port authorization before dispatch; bounded response reads; and previous-versus-current response diffs. Repeater dispatch uses a direct validated HTTP(S) client rather than routing through the intercepting proxy. Decoder transforms, Comparer unified diffs, and WebSocket frame encode/decode primitives also have core implementations and desktop workbench pages.
 
 ## Safety model
 
@@ -62,7 +62,7 @@ tests/           Automated tests
 1. Project foundation (implemented; CI qualification in progress)
 2. Proxy and TLS foundation (HTTP forwarding, scoped CONNECT, opt-in TLS termination, and verified upstream TLS path implemented; CI qualification in progress)
 3. Request/response interception and persistent traffic history (SQLite storage, proxy event capture, redaction, and desktop history viewer implemented)
-4. Repeater request editor and serialization preview (implemented; scoped send/replay integration pending)
+4. Repeater editable request editor, scope-gated replay, and response comparison (implemented; further protocol and UI qualification pending)
 5. Decoder/encoder transforms and Comparer unified diff (implemented)
 6. WebSocket frame encode/decode primitives and desktop utility page (implemented; live WebSocket proxy inspection pending)
 7. Bounded Intruder-style testing
