@@ -9,11 +9,13 @@ import base64
 import difflib
 import html
 import http.client
+import ssl
 import json
 import re
 import struct
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
+from interceptx.core.netpolicy import connect_socket
 
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 def _check_content_length(headers, body: bytes) -> None:
@@ -84,8 +86,29 @@ def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0,
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
-    connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(host, port, timeout=timeout)
+    # Resolve and validate the complete DNS answer set, then connect to the
+    # selected sockaddr directly. Never hand the hostname to http.client for
+    # a second resolution after scope validation.
+    pinned_socket = connect_socket(
+        decision.host or host,
+        port,
+        allow_private=decision.allow_private,
+        timeout=timeout,
+    )
+    try:
+        if parsed.scheme == "https":
+            try:
+                pinned_socket = ssl.create_default_context().wrap_socket(
+                    pinned_socket, server_hostname=decision.host or host
+                )
+            except Exception:
+                pinned_socket.close()
+                raise
+        connection = http.client.HTTPConnection(host, port, timeout=timeout)
+        connection.sock = pinned_socket
+    except Exception:
+        pinned_socket.close()
+        raise
     try:
         headers = {name: value for name, value in request.headers}
         if not any(name.lower() == "host" for name in headers):
