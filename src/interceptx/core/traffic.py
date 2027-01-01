@@ -9,7 +9,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _REDACTED = "[REDACTED]"
@@ -232,6 +232,38 @@ class TrafficStore:
             )
             for row in rows
         ]
+
+    def iter_scan_records(self, page_size: int = 500) -> Iterator[TrafficRecord]:
+        """Stream scan metadata from one SQLite snapshot without loading bodies.
+
+        The read transaction gives the scanner a stable view while new proxy
+        records arrive. Body columns are deliberately excluded because passive
+        response rules currently inspect only status and response headers.
+        """
+        if type(page_size) is not int or not 1 <= page_size <= 1000:
+            raise ValueError("page_size must be between 1 and 1000")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN")
+            cursor = connection.execute(
+                """
+                SELECT id, captured_at, method, url, status_code,
+                       request_headers, response_headers, duration_ms
+                FROM traffic
+                ORDER BY captured_at DESC, id DESC
+                """
+            )
+            while rows := cursor.fetchmany(page_size):
+                for row in rows:
+                    yield TrafficRecord(
+                        method=row[2],
+                        url=row[3],
+                        status_code=row[4],
+                        request_headers=tuple(tuple(item) for item in json.loads(row[5])),
+                        response_headers=tuple(tuple(item) for item in json.loads(row[6])),
+                        duration_ms=row[7],
+                        captured_at=row[1],
+                        record_id=row[0],
+                    )
 
     def get(self, record_id: int) -> TrafficRecord | None:
         """Retrieve one exchange by its database identifier."""
