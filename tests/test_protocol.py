@@ -3,6 +3,25 @@ import os
 import socket
 import ssl
 
+async def _start_client_tls(writer, context, server_hostname):
+    start_tls = getattr(writer, "start_tls", None)
+    if start_tls is not None:
+        await start_tls(context, server_hostname=server_hostname)
+        return
+    await writer.drain()
+    transport = await asyncio.get_running_loop().start_tls(
+        writer.transport,
+        writer._protocol,
+        context,
+        server_side=False,
+        server_hostname=server_hostname,
+        ssl_handshake_timeout=10,
+    )
+    if transport is None:
+        raise RuntimeError("TLS client transport upgrade failed")
+    writer._transport = transport
+
+
 import pytest
 
 from interceptx.core import netpolicy
@@ -166,9 +185,10 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
         try:
             writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
             await reader.readuntil(b"\r\n\r\n")
-            await writer.start_tls(
+            await _start_client_tls(
+                writer,
                 ssl.create_default_context(cafile=str(ca.certificate_path)),
-                server_hostname="127.0.0.1",
+                "127.0.0.1",
             )
             for _ in range(3):
                 writer.write(b"GET / HTTP/1.1\r\n\r\n")
