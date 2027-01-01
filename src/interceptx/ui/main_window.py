@@ -1,6 +1,8 @@
 """Desktop workbench with a searchable persisted HTTP history view."""
 from __future__ import annotations
 
+import asyncio
+
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
@@ -9,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
 from interceptx.core.scope import ScopeManager, ScopeRule
+from interceptx.core.proxy import ProxyServer
 from interceptx.core.workbench import HttpRequest, compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame, send_repeater_request
 
 NAV_ITEMS = (
@@ -33,6 +36,49 @@ class RepeaterWorker(QThread):
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
+
+class ProxyWorker(QThread):
+    """Own an asyncio proxy server on a dedicated Qt worker thread."""
+    listening = Signal(str, int)
+    stopped = Signal()
+    failed = Signal(str)
+
+    def __init__(self, scope: ScopeManager, traffic_store: TrafficStore | None,
+                 host: str, port: int) -> None:
+        super().__init__()
+        self.scope = scope
+        self.traffic_store = traffic_store
+        self.host = host
+        self.port = port
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_event: asyncio.Event | None = None
+
+    def request_stop(self) -> None:
+        if self._loop is not None and self._stop_event is not None:
+            self._loop.call_soon_threadsafe(self._stop_event.set)
+
+    def run(self) -> None:
+        try:
+            asyncio.run(self._serve())
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+    async def _serve(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event()
+        proxy = ProxyServer(self.scope, host=self.host, port=self.port,
+                            traffic_store=self.traffic_store)
+        try:
+            address = await proxy.start()
+            self.listening.emit(address[0], address[1])
+            await self._stop_event.wait()
+        finally:
+            await proxy.stop()
+            self._loop = None
+            self._stop_event = None
+            self.stopped.emit()
+
+
 class MainWindow(QMainWindow):
     """Desktop shell; HTTP History displays real local proxy records."""
 
@@ -41,6 +87,11 @@ class MainWindow(QMainWindow):
         self.traffic_store = traffic_store
         self.scope = ScopeManager()
         self._repeater_worker: RepeaterWorker | None = None
+        self._proxy_worker: ProxyWorker | None = None
+        self.proxy_status: QLabel | None = None
+        self.proxy_start_button: QPushButton | None = None
+        self.proxy_stop_button: QPushButton | None = None
+        self.scope_table: QTableWidget | None = None
         self.setWindowTitle("InterceptX — Web Security Workbench")
         self.resize(1440, 900)
         self.setMinimumSize(980, 640)
@@ -212,6 +263,159 @@ class MainWindow(QMainWindow):
         return page
 
 
+    def _proxy_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        title = QLabel("Intercepting proxy")
+        title.setStyleSheet("font-size: 22px; font-weight: 600;")
+        self.proxy_status = QLabel("Stopped · listener is loopback-only")
+        host = QLineEdit("127.0.0.1")
+        host.setReadOnly(True)
+        port = QLineEdit("8080")
+        port.setMaxLength(5)
+        controls = QHBoxLayout()
+        start, stop = QPushButton("Start proxy"), QPushButton("Stop proxy")
+        stop.setEnabled(False)
+        self.proxy_start_button, self.proxy_stop_button = start, stop
+
+        def start_proxy() -> None:
+            if self._proxy_worker is not None:
+                return
+            try:
+                selected_port = int(port.text())
+                if not 1 <= selected_port <= 65535:
+                    raise ValueError("Port must be between 1 and 65535")
+            except ValueError as exc:
+                self.proxy_status.setText(f"Invalid listener port: {exc}")
+                return
+            worker = ProxyWorker(self.scope, self.traffic_store, "127.0.0.1", selected_port)
+            self._proxy_worker = worker
+            worker.listening.connect(self._proxy_listening)
+            worker.failed.connect(self._proxy_failed)
+            worker.stopped.connect(self._proxy_stopped)
+            worker.finished.connect(worker.deleteLater)
+            worker.start()
+            start.setEnabled(False)
+            stop.setEnabled(True)
+            self.proxy_status.setText("Starting proxy…")
+
+        def stop_proxy() -> None:
+            if self._proxy_worker is not None:
+                stop.setEnabled(False)
+                self.proxy_status.setText("Stopping proxy…")
+                self._proxy_worker.request_stop()
+
+        start.clicked.connect(start_proxy)
+        stop.clicked.connect(stop_proxy)
+        controls.addWidget(QLabel("Bind address"))
+        controls.addWidget(host)
+        controls.addWidget(QLabel("Port"))
+        controls.addWidget(port)
+        controls.addWidget(start)
+        controls.addWidget(stop)
+        layout.addWidget(title)
+        layout.addWidget(self.proxy_status)
+        layout.addLayout(controls)
+        layout.addWidget(QLabel("The listener binds only to 127.0.0.1. Configure explicit allow rules on the Scope page; all other destinations are denied."))
+        layout.addStretch(1)
+        return page
+
+    def _proxy_listening(self, host: str, port: int) -> None:
+        if self.proxy_status is not None:
+            self.proxy_status.setText(f"Running · http://{host}:{port} · scope enforced")
+        if self.proxy_start_button is not None:
+            self.proxy_start_button.setEnabled(False)
+        if self.proxy_stop_button is not None:
+            self.proxy_stop_button.setEnabled(True)
+
+    def _proxy_failed(self, message: str) -> None:
+        if self.proxy_status is not None:
+            self.proxy_status.setText("Proxy error: " + message)
+        self._proxy_worker = None
+        if self.proxy_start_button is not None:
+            self.proxy_start_button.setEnabled(True)
+        if self.proxy_stop_button is not None:
+            self.proxy_stop_button.setEnabled(False)
+
+    def _proxy_stopped(self) -> None:
+        self._proxy_worker = None
+        if self.proxy_status is not None:
+            self.proxy_status.setText("Stopped · listener is loopback-only")
+        if self.proxy_start_button is not None:
+            self.proxy_start_button.setEnabled(True)
+        if self.proxy_stop_button is not None:
+            self.proxy_stop_button.setEnabled(False)
+
+    def _scope_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        title = QLabel("Target scope")
+        title.setStyleSheet("font-size: 22px; font-weight: 600;")
+        self.scope_table = QTableWidget(0, 4)
+        self.scope_table.setHorizontalHeaderLabels(["Host", "Ports", "Path prefixes", "Subdomains"])
+        self.scope_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.scope_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.scope_table.horizontalHeader().setStretchLastSection(True)
+        host, ports, paths = QLineEdit(), QLineEdit("80,443"), QLineEdit("/")
+        host.setPlaceholderText("example.test (no wildcard)")
+        ports.setPlaceholderText("80,443")
+        paths.setPlaceholderText("/ or /api,/admin")
+        subdomains = QComboBox()
+        subdomains.addItems(["Exact host only", "Include subdomains"])
+        actions = QHBoxLayout()
+        add, remove = QPushButton("Add allow rule"), QPushButton("Remove selected rule")
+
+        def add_rule() -> None:
+            try:
+                parsed_ports = frozenset(int(item.strip()) for item in ports.text().split(",") if item.strip())
+                parsed_paths = tuple(item.strip() for item in paths.text().split(",") if item.strip())
+                rule = ScopeRule(host.text().strip(), parsed_ports, parsed_paths,
+                                 subdomains.currentIndex() == 1)
+                self.scope.add_rule(rule)
+                self.refresh_scope()
+                host.clear()
+            except ValueError as exc:
+                if self.proxy_status is not None:
+                    self.proxy_status.setText(f"Scope rule error: {exc}")
+
+        def remove_rule() -> None:
+            if self.scope_table is None or self.scope_table.currentRow() < 0:
+                return
+            rule = self.scope_table.item(self.scope_table.currentRow(), 0).data(Qt.ItemDataRole.UserRole)
+            if isinstance(rule, ScopeRule):
+                self.scope.remove_rule(rule)
+                self.refresh_scope()
+
+        add.clicked.connect(add_rule)
+        remove.clicked.connect(remove_rule)
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        fields = QHBoxLayout()
+        fields.addWidget(host, 2)
+        fields.addWidget(ports, 1)
+        fields.addWidget(paths, 2)
+        fields.addWidget(subdomains, 1)
+        layout.addWidget(title)
+        layout.addWidget(QLabel("Default deny. Allow rules are explicit host, port, and path boundaries. Exclusions override allows."))
+        layout.addLayout(fields)
+        layout.addLayout(actions)
+        layout.addWidget(self.scope_table, 1)
+        self.refresh_scope()
+        return page
+
+    def refresh_scope(self) -> None:
+        if self.scope_table is None:
+            return
+        rules = self.scope.rules
+        self.scope_table.setRowCount(len(rules))
+        for row, rule in enumerate(rules):
+            values = (rule.host, ",".join(map(str, sorted(rule.ports))),
+                      ",".join(rule.path_prefixes), "Yes" if rule.include_subdomains else "No")
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.ItemDataRole.UserRole, rule)
+                self.scope_table.setItem(row, column, item)
+
     def _repeater_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -352,6 +556,10 @@ class MainWindow(QMainWindow):
             return MainWindow._comparer_page()
         if name == "Repeater":
             return self._repeater_page()
+        if name == "Proxy":
+            return self._proxy_page()
+        if name == "Scope":
+            return self._scope_page()
         if name == "WebSocket":
             return MainWindow._websocket_page()
         page = QWidget()
