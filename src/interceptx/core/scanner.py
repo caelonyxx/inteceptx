@@ -82,8 +82,12 @@ def analyze_response(
 
     def add(rule_id: str, title: str, severity: str, evidence: str,
             recommendation: str) -> None:
+        stable_evidence = ""
+        if rule_id.startswith("COOKIE-"):
+            cookie_match = re.search(r"Cookie '([^']+)'", evidence)
+            stable_evidence = cookie_match.group(1) if cookie_match else ""
         fingerprint = hashlib.sha256(
-            f"{rule_id}\0{url}\0{evidence}".encode("utf-8", errors="replace")
+            f"{rule_id}\0{url}\0{stable_evidence}".encode("utf-8", errors="replace")
         ).hexdigest()
         found.append(Finding(
             fingerprint, rule_id, title, severity, url, evidence[:1000], recommendation
