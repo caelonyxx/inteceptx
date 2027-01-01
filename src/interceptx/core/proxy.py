@@ -56,13 +56,14 @@ class ProxyServer:
         websocket_hook=None,
         max_websocket_message_bytes: int = 10_000_000,
         websocket_idle_timeout: float = 600.0,
+        tunnel_idle_timeout: float = 600.0,
         max_requests_per_connection: int = 100,
     ) -> None:
         if host not in {"127.0.0.1", "::1"}:
             raise ValueError("Proxy listener must bind to loopback")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
-        if min(connect_timeout, io_timeout, websocket_idle_timeout) <= 0:
+        if min(connect_timeout, io_timeout, websocket_idle_timeout, tunnel_idle_timeout) <= 0:
             raise ValueError("timeouts must be positive")
         limits = (
             max_header_bytes, max_body_bytes, max_response_bytes, max_connections,
@@ -81,6 +82,7 @@ class ProxyServer:
         self.websocket_hook = websocket_hook
         self.max_websocket_message_bytes = max_websocket_message_bytes
         self.websocket_idle_timeout = websocket_idle_timeout
+        self.tunnel_idle_timeout = tunnel_idle_timeout
         self.max_requests_per_connection = max_requests_per_connection
         self.host = host
         self.port = port
@@ -787,8 +789,15 @@ class ProxyServer:
     ) -> None:
         async def pipe(source: asyncio.StreamReader, destination: asyncio.StreamWriter) -> None:
             while True:
-                chunk = await asyncio.wait_for(source.read(65_536), timeout=self.io_timeout)
+                chunk = await asyncio.wait_for(
+                    source.read(65_536), timeout=self.tunnel_idle_timeout
+                )
                 if not chunk:
+                    # Preserve TCP half-close so a peer can finish its response
+                    # after the other side has stopped sending.
+                    if destination.can_write_eof():
+                        destination.write_eof()
+                        await asyncio.wait_for(destination.drain(), timeout=self.io_timeout)
                     return
                 destination.write(chunk)
                 await asyncio.wait_for(destination.drain(), timeout=self.io_timeout)
@@ -798,12 +807,13 @@ class ProxyServer:
             asyncio.create_task(pipe(upstream_reader, client_writer)),
         }
         try:
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.gather(*tasks)
         finally:
             for task in tasks:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
 
     @staticmethod
     async def _send_error(writer: asyncio.StreamWriter, status: int, reason: str) -> None:
