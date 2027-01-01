@@ -14,7 +14,6 @@ import socket
 import json
 import re
 import struct
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
