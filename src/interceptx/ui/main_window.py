@@ -89,11 +89,13 @@ class MainWindow(QMainWindow):
         if self.history_table is None:
             return
         records = self.traffic_store.list(limit=1000) if self.traffic_store else []
+        needle = self.history_filter.text().casefold().strip() if self.history_filter else ""
+        if needle:
+            records = [
+                record for record in records
+                if needle in f"{record.method} {record.status_code} {record.url}".casefold()
+            ]
         self.history_table.setRowCount(len(records))
-        if self.history_filter is not None:
-            self.history_filter.blockSignals(True)
-            self.history_filter.clear()
-            self.history_filter.blockSignals(False)
         for row, record in enumerate(records):
             values = (
                 record.method,
@@ -112,12 +114,7 @@ class MainWindow(QMainWindow):
             self.history_detail.setPlainText(message)
 
     def _filter_history(self, query: str) -> None:
-        if self.history_table is None:
-            return
-        needle = query.casefold().strip()
-        for row in range(self.history_table.rowCount()):
-            values = [self.history_table.item(row, col).text() for col in range(3)]
-            self.history_table.setRowHidden(row, bool(needle) and needle not in " ".join(values).casefold())
+        self.refresh_history()
 
     def _show_selected_record(self) -> None:
         if self.history_table is None or self.history_detail is None or self.traffic_store is None:
