@@ -44,3 +44,12 @@ def test_findings_store_deduplicates_and_preserves_triage_status(tmp_path):
     assert rows[0].status == "accepted"
     store.set_status(first.finding_id, "fixed")
     assert store.list("fixed")[0].finding_id == first.finding_id
+
+
+
+def test_csp_frame_ancestors_suppresses_clickjacking_finding():
+    findings = analyze_response(
+        "https://example.test/", 200,
+        (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),),
+    )
+    assert "HDR-FRAME" not in {item.rule_id for item in findings}
