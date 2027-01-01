@@ -1,6 +1,12 @@
 import asyncio
 import ssl
 
+from interceptx.core.certificates import CertificateAuthority
+
+from interceptx.core.proxy import ProxyServer
+from interceptx.core.scope import ScopeManager, ScopeRule
+from interceptx.core.traffic import TrafficStore
+
 async def _start_client_tls(writer, context, server_hostname):
     start_tls = getattr(writer, "start_tls", None)
     if start_tls is not None:
@@ -19,12 +25,6 @@ async def _start_client_tls(writer, context, server_hostname):
         raise RuntimeError("TLS client transport upgrade failed")
     writer._transport = transport
 
-
-from interceptx.core.certificates import CertificateAuthority
-
-from interceptx.core.proxy import ProxyServer
-from interceptx.core.scope import ScopeManager, ScopeRule
-from interceptx.core.traffic import TrafficStore
 
 
 def test_http_forwarding_rewrites_absolute_form_and_returns_response():
