@@ -12,6 +12,7 @@ import re
 from urllib.parse import urlsplit
 
 from interceptx.core.scope import ScopeManager
+from interceptx.core.traffic import TrafficRecord, TrafficStore
 
 
 _HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -37,6 +38,7 @@ class ProxyServer:
         max_body_bytes: int = 10_000_000,
         max_response_bytes: int = 50_000_000,
         max_connections: int = 64,
+        traffic_store: TrafficStore | None = None,
     ) -> None:
         if host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("Proxy listener must bind to loopback")
@@ -48,6 +50,7 @@ class ProxyServer:
         if any(type(limit) is not int or limit <= 0 for limit in limits):
             raise ValueError("proxy limits must be positive integers")
         self.scope = scope
+        self.traffic_store = traffic_store
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
@@ -252,6 +255,36 @@ class ProxyServer:
                     raise ProxyError("502 Upstream Response Exceeds Configured Limit")
             client_writer.write(response)
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
+            if self.traffic_store is not None:
+                response_head, separator, response_body = bytes(response).partition(_HEADER_END)
+                response_lines = response_head.split(b"\\r\\n")
+                status_code = None
+                response_headers: list[tuple[str, str]] = []
+                if response_lines:
+                    status_parts = response_lines[0].split(b" ", 2)
+                    if len(status_parts) >= 2 and status_parts[1].isdigit():
+                        status_code = int(status_parts[1])
+                for line in response_lines[1:]:
+                    if b":" in line:
+                        name, value = line.split(b":", 1)
+                        response_headers.append((
+                            name.decode("latin-1"), value.strip().decode("latin-1")
+                        ))
+                self.traffic_store.add(
+                    TrafficRecord(
+                        method=method.decode("ascii"),
+                        url=url,
+                        status_code=status_code,
+                        request_headers=tuple(
+                            (name.decode("latin-1"), value.decode("latin-1"))
+                            for name, value in headers
+                        ),
+                        response_headers=tuple(response_headers),
+                        request_body=body,
+                        response_body=response_body if separator else b"",
+                        duration_ms=None,
+                    )
+                )
         finally:
             upstream_writer.close()
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
