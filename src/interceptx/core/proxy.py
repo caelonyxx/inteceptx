@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from urllib.parse import urlsplit
 
 from interceptx.core.scope import ScopeManager
@@ -211,6 +212,7 @@ class ProxyServer:
             client_reader.readexactly(body_length), timeout=self.io_timeout
         )
 
+        started_at = time.perf_counter()
         try:
             upstream_reader, upstream_writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port), timeout=self.connect_timeout
@@ -282,7 +284,7 @@ class ProxyServer:
                         response_headers=tuple(response_headers),
                         request_body=body,
                         response_body=response_body if separator else b"",
-                        duration_ms=None,
+                        duration_ms=(time.perf_counter() - started_at) * 1000,
                     )
                 )
         finally:
