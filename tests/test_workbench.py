@@ -165,7 +165,7 @@ def test_repeater_response_renders_http_status_headers_and_body():
 
 
 
-@pytest.mark.parametrize("value", ["a", "abc=", "abc===", "ab+c", "ab/c", "ab$-"])
+@pytest.mark.parametrize("value", ["a", "abcd==", "abc===", "ab+c", "ab/c", "ab$-"])
 def test_decoder_rejects_malformed_base64url(value):
     with pytest.raises(ValueError):
         decode_value(value, "base64url")
