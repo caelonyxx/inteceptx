@@ -58,7 +58,11 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 22px; font-weight: 600;")
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh_history)
+        self.history_filter = QLineEdit()
+        self.history_filter.setPlaceholderText("Filter method, status, or URL…")
+        self.history_filter.textChanged.connect(self._filter_history)
         heading.addWidget(title)
+        heading.addWidget(self.history_filter, 1)
         heading.addStretch(1)
         heading.addWidget(refresh)
         layout.addLayout(heading)
@@ -85,6 +89,10 @@ class MainWindow(QMainWindow):
             return
         records = self.traffic_store.list(limit=1000) if self.traffic_store else []
         self.history_table.setRowCount(len(records))
+        if self.history_filter is not None:
+            self.history_filter.blockSignals(True)
+            self.history_filter.clear()
+            self.history_filter.blockSignals(False)
         for row, record in enumerate(records):
             values = (
                 record.method,
@@ -101,6 +109,14 @@ class MainWindow(QMainWindow):
             if self.traffic_store is None:
                 message = "Traffic history storage is not configured."
             self.history_detail.setPlainText(message)
+
+    def _filter_history(self, query: str) -> None:
+        if self.history_table is None:
+            return
+        needle = query.casefold().strip()
+        for row in range(self.history_table.rowCount()):
+            values = [self.history_table.item(row, col).text() for col in range(3)]
+            self.history_table.setRowHidden(row, bool(needle) and needle not in " ".join(values).casefold())
 
     def _show_selected_record(self) -> None:
         if self.history_table is None or self.history_detail is None or self.traffic_store is None:
