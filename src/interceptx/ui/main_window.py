@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QCheckBox,
     QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
@@ -90,7 +91,7 @@ class MainWindow(QMainWindow):
         self.scanner_table: QTableWidget | None = None
         self.scanner_detail: QPlainTextEdit | None = None
         self.scanner_status: QLabel | None = None
-        self.scope = ScopeManager()
+        self.scope = ScopeManager.load(Path.home() / ".interceptx" / "scope.json")
         self._repeater_worker: RepeaterWorker | None = None
         self._proxy_worker: ProxyWorker | None = None
         self.proxy_status: QLabel | None = None
@@ -503,8 +504,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         title = QLabel("Target scope")
         title.setStyleSheet("font-size: 22px; font-weight: 600;")
-        self.scope_table = QTableWidget(0, 4)
-        self.scope_table.setHorizontalHeaderLabels(["Host", "Ports", "Path prefixes", "Subdomains"])
+        self.scope_table = QTableWidget(0, 5)
+        self.scope_table.setHorizontalHeaderLabels(
+            ["Host", "Ports", "Path prefixes", "Subdomains", "Private IPs"]
+        )
         self.scope_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.scope_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.scope_table.horizontalHeader().setStretchLastSection(True)
@@ -514,6 +517,11 @@ class MainWindow(QMainWindow):
         paths.setPlaceholderText("/ or /api,/admin")
         subdomains = QComboBox()
         subdomains.addItems(["Exact host only", "Include subdomains"])
+        allow_private = QCheckBox("Allow private/loopback IPs for this rule")
+        allow_private.setToolTip(
+            "Enables explicitly scoped RFC1918, ULA, and loopback destinations. "
+            "Link-local, multicast, reserved, and unspecified addresses remain blocked."
+        )
         actions = QHBoxLayout()
         add, remove = QPushButton("Add allow rule"), QPushButton("Remove selected rule")
 
@@ -521,8 +529,13 @@ class MainWindow(QMainWindow):
             try:
                 parsed_ports = frozenset(int(item.strip()) for item in ports.text().split(",") if item.strip())
                 parsed_paths = tuple(item.strip() for item in paths.text().split(",") if item.strip())
-                rule = ScopeRule(host.text().strip(), parsed_ports, parsed_paths,
-                                 subdomains.currentIndex() == 1)
+                rule = ScopeRule(
+                    host.text().strip(),
+                    parsed_ports,
+                    parsed_paths,
+                    subdomains.currentIndex() == 1,
+                    allow_private.isChecked(),
+                )
                 self.scope.add_rule(rule)
                 self.refresh_scope()
                 host.clear()
@@ -547,6 +560,7 @@ class MainWindow(QMainWindow):
         fields.addWidget(ports, 1)
         fields.addWidget(paths, 2)
         fields.addWidget(subdomains, 1)
+        fields.addWidget(allow_private, 2)
         layout.addWidget(title)
         layout.addWidget(QLabel("Default deny. Allow rules are explicit host, port, and path boundaries. Exclusions override allows."))
         layout.addLayout(fields)
@@ -561,8 +575,13 @@ class MainWindow(QMainWindow):
         rules = self.scope.rules
         self.scope_table.setRowCount(len(rules))
         for row, rule in enumerate(rules):
-            values = (rule.host, ",".join(map(str, sorted(rule.ports))),
-                      ",".join(rule.path_prefixes), "Yes" if rule.include_subdomains else "No")
+            values = (
+                rule.host,
+                ",".join(map(str, sorted(rule.ports))),
+                ",".join(rule.path_prefixes),
+                "Yes" if rule.include_subdomains else "No",
+                "Yes" if rule.allow_private else "No",
+            )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.ItemDataRole.UserRole, rule)
@@ -574,6 +593,10 @@ class MainWindow(QMainWindow):
         method, target = QComboBox(), QLineEdit()
         method.addItems(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
         target.setPlaceholderText("Absolute URL, e.g. https://example.test/api")
+        allow_private = QCheckBox("Allow private/loopback IPs for this authorized target")
+        allow_private.setToolTip(
+            "Only enable this for an explicitly authorized local or private-network test target."
+        )
         headers, body, response_view, diff_view = (
             QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
         )
@@ -596,7 +619,7 @@ class MainWindow(QMainWindow):
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                     raise ValueError("Enter an absolute HTTP or HTTPS URL")
                 port = parsed.port or (443 if parsed.scheme == "https" else 80)
-                self.scope.add_rule(ScopeRule(parsed.hostname, frozenset({port})))
+                self.scope.add_rule(ScopeRule(parsed.hostname, frozenset({port}), allow_private=allow_private.isChecked()))
                 status.setText(f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action).")
                 send.setEnabled(True)
             except (ValueError, UnicodeError) as exc:
@@ -652,6 +675,7 @@ class MainWindow(QMainWindow):
         compare.clicked.connect(compare_response)
         layout.addWidget(method)
         layout.addWidget(target)
+        layout.addWidget(allow_private)
         layout.addWidget(status)
         layout.addWidget(QLabel("Editable request headers"))
         layout.addWidget(headers, 1)
