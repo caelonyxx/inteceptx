@@ -38,6 +38,14 @@ _NAT64_PREFIXES = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
 )
+_PRIVATE_NETWORK_BASES = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+)
 
 
 def _address_key(
@@ -107,6 +115,11 @@ def _normalize_allowed_networks(
             network = ipaddress.ip_network(value, strict=False)
         except ValueError as exc:
             raise AddressDenied(f"Invalid authorized private CIDR: {value}") from exc
+        if not any(
+            network.version == base.version and network.subnet_of(base)
+            for base in _PRIVATE_NETWORK_BASES
+        ):
+            raise AddressDenied(f"Authorized CIDR is outside private address ranges: {value}")
         normalized.append(network)
     return tuple(normalized)
 
@@ -256,6 +269,8 @@ def connect_socket(
             last_error = exc
             sock.close()
 
+    if isinstance(last_error, TimeoutError):
+        raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
     raise OSError(f"Could not connect to validated address for {host}:{port}") from last_error
 
 
