@@ -1,37 +1,234 @@
-"""Destination-IP policy. Resolve once, validate, then connect to that address."""
+"""Pinned outbound transport with fail-closed DNS address policy.
+
+Every DNS answer is checked before a socket is opened. Connections are made to
+the validated sockaddr directly; the original hostname is retained for TLS
+SNI and certificate hostname verification.
+"""
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import ipaddress
 import socket
+from dataclasses import dataclass
+from typing import Any
 
 
 class AddressDenied(PermissionError):
-    pass
+    """The requested host resolves to an address forbidden by scope policy."""
 
 
-def _permitted(address: str, allow_private: bool) -> bool:
-    ip = ipaddress.ip_address(address.split("%", 1)[0])
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-        return False
-    if ip.is_loopback or ip.is_private:
-        return allow_private
-    return ip.is_global
+@dataclass(frozen=True, slots=True)
+class ResolvedAddress:
+    family: int
+    socktype: int
+    proto: int
+    sockaddr: tuple[Any, ...]
+    address: str
 
 
-def resolve(host: str, port: int, allow_private: bool = False) -> list[str]:
-    """Resolve and validate all DNS answers to prevent mixed-answer rebinding."""
+_DNS_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="interceptx-dns"
+)
+
+
+def _address_key(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if "%" in value:
+        raise AddressDenied("Scoped IPv6 literals are not supported")
     try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if ip.is_multicast or ip.is_unspecified:
-            raise AddressDenied(f"{host} is not a connectable address")
-        return [str(ip)]
-    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = list(dict.fromkeys(item[4][0] for item in found))
-    denied = [a for a in addresses if not _permitted(a, allow_private)]
-    if denied or not addresses:
-        raise AddressDenied(f"{host} resolves to a disallowed address: {', '.join(denied)}")
-    return addresses
+        address = ipaddress.ip_address(value)
+    except ValueError as exc:
+        raise AddressDenied(f"Resolver returned an invalid address: {value!r}") from exc
+    return address.ipv4_mapped or address if isinstance(address, ipaddress.IPv6Address) else address
+
+
+def _permitted(address_text: str, allow_private: bool) -> bool:
+    address = _address_key(address_text)
+    if address.is_multicast or address.is_unspecified or address.is_link_local or address.is_reserved:
+        return False
+    if address.is_loopback or address.is_private:
+        return allow_private
+    return address.is_global
+
+
+def _validate_records(
+    records: list[tuple[Any, ...]] | tuple[tuple[Any, ...], ...],
+    *,
+    host: str,
+    allow_private: bool,
+) -> list[ResolvedAddress]:
+    validated: list[ResolvedAddress] = []
+    denied: list[str] = []
+    seen: set[tuple[int, str, tuple[Any, ...]]] = set()
+
+    for record in records:
+        if len(record) < 5:
+            continue
+        family, socktype, proto, _, sockaddr = record
+        if family not in (socket.AF_INET, socket.AF_INET6) or socktype != socket.SOCK_STREAM:
+            continue
+        address_text = str(sockaddr[0])
+        try:
+            permitted = _permitted(address_text, allow_private)
+        except AddressDenied:
+            permitted = False
+        if not permitted:
+            denied.append(address_text)
+            continue
+        key = (family, address_text, tuple(sockaddr))
+        if key in seen:
+            continue
+        seen.add(key)
+        validated.append(
+            ResolvedAddress(family, socktype, proto or socket.IPPROTO_TCP, tuple(sockaddr), address_text)
+        )
+
+    # Reject the entire answer set when even one address is unsafe. Selecting
+    # only the public answer would make multi-answer DNS rebinding nondeterministic.
+    if denied or not validated:
+        detail = ", ".join(sorted(set(denied))) if denied else "no usable A/AAAA answers"
+        raise AddressDenied(f"{host} resolves to a disallowed destination: {detail}")
+    return validated
+
+
+def _resolve_records(host: str, port: int, timeout: float) -> list[tuple[Any, ...]]:
+    if not isinstance(host, str) or not host or host != host.strip():
+        raise ValueError("host must be a non-empty hostname")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("port must be between 1 and 65535")
+    if timeout <= 0:
+        raise ValueError("timeout must be positive")
+    future = _DNS_EXECUTOR.submit(
+        socket.getaddrinfo,
+        host,
+        port,
+        socket.AF_UNSPEC,
+        socket.SOCK_STREAM,
+        socket.IPPROTO_TCP,
+    )
+    try:
+        return future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError as exc:
+        future.cancel()
+        raise TimeoutError(f"DNS resolution timed out for {host}") from exc
+    except socket.gaierror as exc:
+        raise OSError(f"DNS resolution failed for {host}: {exc}") from exc
+
+
+async def _resolve_records_async(host: str, port: int, timeout: float) -> list[tuple[Any, ...]]:
+    if not isinstance(host, str) or not host or host != host.strip():
+        raise ValueError("host must be a non-empty hostname")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("port must be between 1 and 65535")
+    if timeout <= 0:
+        raise ValueError("timeout must be positive")
+    loop = asyncio.get_running_loop()
+    future = _DNS_EXECUTOR.submit(
+        socket.getaddrinfo,
+        host,
+        port,
+        socket.AF_UNSPEC,
+        socket.SOCK_STREAM,
+        socket.IPPROTO_TCP,
+    )
+    wrapped = asyncio.wrap_future(future, loop=loop)
+    try:
+        return await asyncio.wait_for(wrapped, timeout=timeout)
+    except asyncio.TimeoutError:
+        future.cancel()
+        raise TimeoutError(f"DNS resolution timed out for {host}") from None
+    except socket.gaierror as exc:
+        raise OSError(f"DNS resolution failed for {host}: {exc}") from exc
+
+
+def resolve(host: str, port: int, allow_private: bool = False, *, timeout: float = 5.0) -> list[str]:
+    """Resolve and validate all DNS answers (synchronous compatibility API)."""
+    records = _resolve_records(host, port, timeout)
+    addresses = _validate_records(records, host=host, allow_private=allow_private)
+    return list(dict.fromkeys(item.address for item in addresses))
+
+
+def connect_socket(
+    host: str,
+    port: int,
+    *,
+    allow_private: bool = False,
+    timeout: float = 10.0,
+) -> socket.socket:
+    """Connect to one validated sockaddr without performing a second DNS lookup."""
+    records = _resolve_records(host, port, timeout)
+    candidates = _validate_records(records, host=host, allow_private=allow_private)
+    last_error: OSError | None = None
+
+    for candidate in candidates:
+        sock = socket.socket(candidate.family, candidate.socktype, candidate.proto)
+        try:
+            sock.settimeout(timeout)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            sock.connect(candidate.sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+
+    raise OSError(f"Could not connect to validated address for {host}:{port}") from last_error
+
+
+async def open_connection(
+    host: str,
+    port: int,
+    *,
+    allow_private: bool = False,
+    timeout: float = 10.0,
+    ssl_context=None,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Open an asyncio stream to a validated address, preserving TLS hostname checks."""
+    if timeout <= 0:
+        raise ValueError("timeout must be positive")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    records = await _resolve_records_async(host, port, timeout)
+    candidates = _validate_records(records, host=host, allow_private=allow_private)
+    last_error: BaseException | None = None
+
+    for candidate in candidates:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
+        sock = socket.socket(candidate.family, candidate.socktype, candidate.proto)
+        sock.setblocking(False)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            await asyncio.wait_for(loop.sock_connect(sock, candidate.sockaddr), timeout=remaining)
+            if ssl_context is None:
+                result = await asyncio.open_connection(sock=sock)
+            else:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise TimeoutError(f"TLS handshake timed out for {host}:{port}")
+                result = await asyncio.wait_for(
+                    asyncio.open_connection(
+                        sock=sock,
+                        ssl=ssl_context,
+                        server_hostname=host,
+                        ssl_handshake_timeout=remaining,
+                    ),
+                    timeout=remaining,
+                )
+            return result
+        except asyncio.CancelledError:
+            sock.close()
+            raise
+        except (OSError, asyncio.TimeoutError, ssl_error_types()) as exc:
+            last_error = exc
+            sock.close()
+
+    if isinstance(last_error, asyncio.TimeoutError):
+        raise TimeoutError(f"Connection timed out for {host}:{port}") from last_error
+    raise OSError(f"Could not connect to validated address for {host}:{port}") from last_error
+
+
+def ssl_error_types():
+    # Imported lazily to keep the resolver usable without constructing TLS state.
+    import ssl
+    return ssl.SSLError
