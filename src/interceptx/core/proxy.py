@@ -197,16 +197,18 @@ class ProxyServer:
         headers: list[tuple[bytes, bytes]],
         client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
+        *,
+        scheme: str = "http",
     ) -> None:
         try:
             url = target.decode("ascii")
             parsed = urlsplit(url)
-            if parsed.scheme.lower() != "http" or not parsed.hostname:
+            if parsed.scheme.lower() != scheme or not parsed.hostname:
                 raise ValueError
             if parsed.username is not None or parsed.password is not None or parsed.fragment:
                 raise ValueError
             host = parsed.hostname
-            port = parsed.port or 80
+            port = parsed.port or (443 if scheme == "https" else 80)
         except (UnicodeError, ValueError):
             raise ProxyError("400 Absolute-form HTTP URL Required") from None
 
@@ -225,7 +227,7 @@ class ProxyServer:
         started_at = time.perf_counter()
         try:
             upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port), timeout=self.connect_timeout
+                asyncio.open_connection(host, port, ssl=ssl.create_default_context() if scheme == "https" else None, server_hostname=host if scheme == "https" else None), timeout=self.connect_timeout
             )
         except OSError:
             raise ProxyError("502 Bad Gateway") from None
