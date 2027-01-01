@@ -83,7 +83,7 @@ def analyze_response(url: str, status_code: int | None,
             "Response has no Referrer-Policy header.",
             "Set a deliberate Referrer-Policy, commonly strict-origin-when-cross-origin.")
     server = h.get("server", "")
-    if re.search(r"\b(?:apache|nginx|iis|tomcat| openssl)\b[^,;\s]*[/ ]\d", server, re.I):
+    if re.search(r"\b(?:apache|nginx|iis|tomcat|openssl)\b[^,;\s]*[/ ]\d", server, re.I):
         add("INFO-SERVER-VERSION", "Server version disclosed", "info", f"Server: {server}",
             "Avoid exposing unnecessary product and version details in response headers.")
     if h.get("access-control-allow-origin") == "*" and h.get("access-control-allow-credentials", "").lower() == "true":
