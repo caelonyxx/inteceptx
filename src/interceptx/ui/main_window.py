@@ -275,6 +275,7 @@ class MainWindow(QMainWindow):
                 self._repeater_worker = worker
                 worker.completed.connect(show_response)
                 worker.failed.connect(lambda message: (status.setText("Request failed: " + message), send.setEnabled(True)))
+                worker.finished.connect(lambda: setattr(self, "_repeater_worker", None))
                 worker.finished.connect(worker.deleteLater)
                 worker.start()
                 send.setEnabled(False)
