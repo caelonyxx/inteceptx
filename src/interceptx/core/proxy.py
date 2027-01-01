@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import ssl
 import time
 from urllib.parse import urlsplit
 
+from interceptx.core.certificates import CertificateAuthority
 from interceptx.core.scope import ScopeManager
 from interceptx.core.traffic import TrafficRecord, TrafficStore
 
@@ -40,6 +42,9 @@ class ProxyServer:
         max_response_bytes: int = 50_000_000,
         max_connections: int = 64,
         traffic_store: TrafficStore | None = None,
+        certificate_authority: CertificateAuthority | None = None,
+        ca_password: str | None = None,
+        intercept_https: bool = False,
     ) -> None:
         if host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("Proxy listener must bind to loopback")
@@ -51,7 +56,12 @@ class ProxyServer:
         if any(type(limit) is not int or limit <= 0 for limit in limits):
             raise ValueError("proxy limits must be positive integers")
         self.scope = scope
+        if intercept_https and (certificate_authority is None or not ca_password):
+            raise ValueError("HTTPS interception requires an initialized CA and its password")
         self.traffic_store = traffic_store
+        self.certificate_authority = certificate_authority
+        self.ca_password = ca_password
+        self.intercept_https = intercept_https
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
