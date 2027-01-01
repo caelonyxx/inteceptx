@@ -360,6 +360,7 @@ class ProxyServer:
                 decision.host or host,
                 port,
                 allow_private=decision.allow_private,
+                allowed_private_networks=decision.private_networks,
                 timeout=self.connect_timeout,
                 ssl_context=self.upstream_ssl_context if scheme == "https" else None,
             )
@@ -615,6 +616,7 @@ class ProxyServer:
                 decision.host or host,
                 port,
                 allow_private=decision.allow_private,
+                allowed_private_networks=decision.private_networks,
                 timeout=self.connect_timeout,
             )
         except AddressDenied:
