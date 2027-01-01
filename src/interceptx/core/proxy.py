@@ -58,7 +58,7 @@ class ProxyServer:
         websocket_idle_timeout: float = 600.0,
         max_requests_per_connection: int = 100,
     ) -> None:
-        if host not in {"127.0.0.1", "::1", "localhost"}:
+        if host not in {"127.0.0.1", "::1"}:
             raise ValueError("Proxy listener must bind to loopback")
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
