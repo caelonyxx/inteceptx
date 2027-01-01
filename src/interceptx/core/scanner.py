@@ -153,11 +153,11 @@ def analyze_response(
         if not cookie.strip():
             continue
         name, attributes = _cookie_attributes(cookie)
-        if parsed.scheme.lower() == "https" and "secure" not in attributes:
+        if "secure" not in attributes:
             add(
                 "COOKIE-SECURE", "Cookie missing Secure attribute", "medium",
-                f"Cookie {name!r} was set over HTTPS without Secure.",
-                "Set Secure on cookies that should only be sent over HTTPS.",
+                f"Cookie {name!r} was set without the Secure attribute.",
+                "Set Secure on cookies that should only be sent over HTTPS; avoid issuing sensitive cookies over cleartext HTTP.",
             )
         if "httponly" not in attributes:
             add(
