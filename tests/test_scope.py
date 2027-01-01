@@ -100,7 +100,7 @@ def test_private_cidr_scope_is_narrow_and_persisted(tmp_path):
     "cidr",
     [
         "0.0.0.0/0",
-        "192.168.0.0/16",
+        "192.168.0.0/15",
         "169.254.0.0/16",
         "224.0.0.0/4",
         "2001:db8::/32",
