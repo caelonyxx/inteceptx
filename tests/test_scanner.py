@@ -53,3 +53,8 @@ def test_csp_frame_ancestors_suppresses_clickjacking_finding():
         (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),),
     )
     assert "HDR-FRAME" not in {item.rule_id for item in findings}
+
+
+
+def test_scanner_skips_exchange_without_response_status():
+    assert analyze_response("https://example.test/", None, ()) == []
