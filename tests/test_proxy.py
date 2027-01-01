@@ -85,7 +85,7 @@ def test_connect_establishes_scoped_raw_tunnel():
         echo_server = await asyncio.start_server(echo, "127.0.0.1", 0)
         target_port = echo_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({target_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({target_port}), allow_private=True))
         proxy = ProxyServer(scope, port=0)
         host, port = await proxy.start()
         try:
