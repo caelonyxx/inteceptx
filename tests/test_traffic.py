@@ -61,3 +61,41 @@ def test_traffic_store_restricts_database_and_parent_permissions(tmp_path):
     TrafficStore(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+
+def test_traffic_store_redacts_nested_secret_values_in_json(tmp_path):
+    import json
+
+    store = TrafficStore(tmp_path / "traffic.sqlite3")
+    record_id = store.add(
+        TrafficRecord(
+            method="WS-SEND-TEXT",
+            url="https://example.test/socket",
+            status_code=101,
+            request_headers=(("Content-Type", "application/json"),),
+            request_body=b'{"password":"plain-secret","data":"eyJabcdefghijk.opaque"}',
+        )
+    )
+    record = store.get(record_id)
+    assert record is not None
+    assert json.loads(record.request_body) == {
+        "password": "[REDACTED]",
+        "data": "[REDACTED]",
+    }
+
+
+def test_traffic_store_omits_unparseable_websocket_text(tmp_path):
+    store = TrafficStore(tmp_path / "traffic.sqlite3")
+    record_id = store.add(
+        TrafficRecord(
+            method="WS-SEND-TEXT",
+            url="https://example.test/socket",
+            status_code=101,
+            request_headers=(("Content-Type", "application/json"),),
+            request_body=b"plain text that is not JSON",
+        )
+    )
+    record = store.get(record_id)
+    assert record is not None
+    assert record.request_body.startswith(b"[BODY OMITTED:")
