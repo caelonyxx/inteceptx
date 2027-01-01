@@ -229,13 +229,14 @@ async def read_response(
             raise FramingError(502, "Too Many Informational Responses")
 
         if method == b"HEAD" or status in (101, 204, 304, 205):
-            if status == 204 and (
-                values(headers, b"content-length") or values(headers, b"transfer-encoding")
-            ):
-                raise FramingError(502, "Framing Header On 204 Response")
-            if status == 205:
+            if status == 204:
+                if values(headers, b"content-length") or values(headers, b"transfer-encoding"):
+                    raise FramingError(502, "Framing Header On 204 Response")
+            else:
+                # Even when semantics forbid a body, framing metadata must be
+                # syntactically unambiguous before it is reflected downstream.
                 chunked, length = framing(headers)
-                if chunked or length not in (None, 0):
+                if status == 205 and (chunked or length not in (None, 0)):
                     raise FramingError(502, "Body Not Permitted On 205 Response")
             return status, lines[0], headers, b""
 
