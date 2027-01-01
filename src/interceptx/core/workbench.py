@@ -75,6 +75,14 @@ def send_repeater_request(
     on_socket: Callable[[ssl.SSLSocket | socket.socket | None], None] | None = None,
 ) -> HttpResponse:
     """Send one HTTP(S) request only after an explicit ScopeManager allow decision."""
+    if not isinstance(request.method, str) or not _TOKEN.fullmatch(request.method):
+        raise ValueError("Repeater method must be a valid HTTP token")
+    if not isinstance(request.url, str):
+        raise ValueError("Repeater URL must be a string")
+    if not isinstance(request.body, bytes):
+        raise ValueError("Repeater body must be bytes")
+    if type(timeout) not in {int, float} or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 and 300 seconds")
     parsed = urlsplit(request.url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Repeater requires an absolute HTTP or HTTPS URL")
@@ -100,6 +108,10 @@ def send_repeater_request(
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     path = parsed.path or "/"
+    if any(ord(char) <= 32 or ord(char) == 127 for char in path + parsed.query):
+        raise ValueError("Repeater URL path contains an invalid control or whitespace character")
+    if any(ord(char) > 127 for char in path + parsed.query):
+        raise ValueError("Repeater URL path must use ASCII percent-encoding")
     if parsed.query:
         path += "?" + parsed.query
     # Resolve and validate the complete DNS answer set, then connect to the
