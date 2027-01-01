@@ -449,7 +449,8 @@ class ProxyServer:
         body: bytes,
         keep_alive: bool,
     ) -> None:
-        reason = status_line.split(b" ", 1)[1]
+        status_parts = status_line.split(b" ", 2)
+        reason = status_parts[2] if len(status_parts) == 3 else b""
         lines = [request_version + b" " + str(status).encode("ascii") + b" " + reason]
         connection_tokens = tokens(headers, b"connection")
         removed = connection_tokens | {
