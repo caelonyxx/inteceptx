@@ -717,7 +717,12 @@ class MainWindow(QMainWindow):
                 parsed = urlsplit(target.text().strip())
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                     raise ValueError("Enter an absolute HTTP or HTTPS URL")
-                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                explicit_port = parsed.port
+                port = explicit_port if explicit_port is not None else (
+                    443 if parsed.scheme == "https" else 80
+                )
+                if not 1 <= port <= 65535:
+                    raise ValueError("Port must be between 1 and 65535")
                 parsed_private_networks = tuple(
                     item.strip()
                     for item in private_cidrs.text().split(",")
