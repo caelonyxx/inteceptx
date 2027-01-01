@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import re
 import ssl
 import time
@@ -91,7 +92,7 @@ class ProxyServer:
         self._semaphore = asyncio.Semaphore(max_connections)
         self._server: asyncio.AbstractServer | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
-        self._tls_contexts: dict[str, ssl.SSLContext] = {}
+        self._tls_contexts: dict[tuple[str, str], ssl.SSLContext] = {}
 
     @property
     def is_running(self) -> bool:
@@ -668,7 +669,14 @@ class ProxyServer:
     ) -> None:
         """Terminate client TLS, then serve multiple scoped HTTPS requests."""
         assert self.certificate_authority is not None and self.ca_password is not None
-        context = self._tls_contexts.get(host)
+        ca_material = (
+            self.certificate_authority.certificate_path.read_bytes()
+            + b"\\0"
+            + self.certificate_authority.private_key_path.read_bytes()
+        )
+        ca_identity = hashlib.sha256(ca_material).hexdigest()
+        cache_key = (host, ca_identity)
+        context = self._tls_contexts.get(cache_key)
         if context is None:
             issued = await asyncio.to_thread(
                 self.certificate_authority.issue_host_certificate, host, self.ca_password
@@ -681,7 +689,10 @@ class ProxyServer:
                 str(issued.private_key_path),
                 password=self.ca_password,
             )
-            self._tls_contexts[host] = context
+            for previous_key in tuple(self._tls_contexts):
+                if previous_key[0] == host and previous_key != cache_key:
+                    self._tls_contexts.pop(previous_key, None)
+            self._tls_contexts[cache_key] = context
         await asyncio.wait_for(
             self._start_server_tls(client_writer, context, self.io_timeout),
             timeout=self.io_timeout + 1,
