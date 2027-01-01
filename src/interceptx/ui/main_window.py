@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QVBoxLayout, QWidget, QLineEdit, QComboBox, QPlainTextEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
-from interceptx.core.scanner import FindingsStore, analyze_response
+from interceptx.core.scanner import FindingsStore, run_scan as scan_traffic
 from interceptx.core.scope import ScopeManager, ScopeRule
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.workbench import HttpRequest, compare_text, decode_value, decode_websocket_frame, encode_value, encode_websocket_frame, send_repeater_request
@@ -349,15 +349,23 @@ class MainWindow(QMainWindow):
 
         def run_scan() -> None:
             if self.traffic_store is None or self.findings_store is None:
-                self.scanner_status.setText("Configure HTTP History storage before scanning captured responses.")
+                self.scanner_status.setText("Configure HTTP History storage before scanning.")
                 return
-            records = self.traffic_store.list(limit=1000)
-            findings = []
-            for record in records:
-                findings.extend(analyze_response(record.url, record.status_code, record.response_headers, record.response_body))
-            self.findings_store.upsert_many(findings)
-            self.refresh_findings()
-            self.scanner_status.setText(f"Analyzed {len(records)} captured response(s); observed {len(findings)} finding(s). No network requests were sent.")
+            try:
+                result = scan_traffic(self.traffic_store, self.findings_store)
+                if not result.completed:
+                    self.scanner_status.setText("Scan cancelled; previous findings were unchanged.")
+                    return
+                self.refresh_findings()
+                self.scanner_status.setText(
+                    f"Analyzed {result.records_scanned} latest response(s); "
+                    f"observed {result.findings_observed} finding(s); "
+                    f"marked {result.stale_findings} stale finding(s) not observed. "
+                    "No network requests were sent."
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.scanner_status.setText(f"Scan failed: {exc}")
+
 
         def set_selected_status(status: str) -> None:
             if self.scanner_table is None or self.findings_store is None:
