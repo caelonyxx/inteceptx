@@ -3,6 +3,8 @@ import os
 import socket
 import ssl
 
+import pytest
+
 from interceptx.core import netpolicy
 from interceptx.core.certificates import CertificateAuthority
 from interceptx.core.proxy import ProxyServer
@@ -30,9 +32,6 @@ async def _start_client_tls(writer, context, server_hostname):
     if transport is None:
         raise RuntimeError("TLS client transport upgrade failed")
     writer._transport = transport
-
-
-import pytest
 
 
 
