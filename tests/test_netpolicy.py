@@ -88,7 +88,7 @@ def test_connect_socket_uses_the_validated_sockaddr(monkeypatch):
         )
         try:
             sock.sendall(b"")
-            assert sock.recv(2) == b"ok"
+            assert await asyncio.to_thread(sock.recv, 2) == b"ok"
         finally:
             sock.close()
             server.close()
@@ -99,7 +99,7 @@ def test_connect_socket_uses_the_validated_sockaddr(monkeypatch):
 
 def test_proxy_blocks_dns_rebinding_before_opening_upstream(monkeypatch):
     async def scenario():
-        async def resolver(host, port, **kwargs):
+        def resolver(host, port, **kwargs):
             return _answers("93.184.216.34", "127.0.0.1")(host, port, **kwargs)
 
         monkeypatch.setattr(socket, "getaddrinfo", resolver)
