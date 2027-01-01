@@ -31,7 +31,7 @@ _SENSITIVE_NAME = re.compile(
     r"authorization|session([-_]?id)?|sid|pwd)$", re.I
 )
 _SECRET_TEXT = re.compile(
-    r"(password|secret|token|api[_-]?key).{0,3}[=:>]|eyJ[A-Za-z0-9_-]{10,}\\.", re.I
+    r"(password|secret|token|api[_-]?key).{0,3}[=:>]|eyJ[A-Za-z0-9_-]{10,}\.", re.I
 )
 
 
