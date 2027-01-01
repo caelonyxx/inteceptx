@@ -25,7 +25,7 @@ def test_http_forwarding_rewrites_absolute_form_and_returns_response():
         origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         proxy = ProxyServer(scope, port=0)
         proxy_host, proxy_port = await proxy.start()
 
@@ -180,7 +180,7 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
         origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         store = TrafficStore(tmp_path / "proxy-history.sqlite3")
         proxy = ProxyServer(scope, port=0, traffic_store=store)
         host, port = await proxy.start()
@@ -249,7 +249,7 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
         )
         origin_port = origin_server.sockets[0].getsockname()[1]
         scope = ScopeManager()
-        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port}), allow_private=True))
         store = TrafficStore(tmp_path / "https-history.sqlite3")
         proxy = ProxyServer(
             scope, port=0, traffic_store=store, certificate_authority=ca,
