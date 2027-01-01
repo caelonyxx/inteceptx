@@ -91,7 +91,7 @@ class MainWindow(QMainWindow):
         self.scanner_table: QTableWidget | None = None
         self.scanner_detail: QPlainTextEdit | None = None
         self.scanner_status: QLabel | None = None
-        self.scope = ScopeManager.load(Path.home() / ".interceptx" / "scope.json")
+        scope_path = (traffic_store.path.with_name("scope.json") if traffic_store else\n                      Path.home() / ".interceptx" / "scope.json")\n        self.scope = ScopeManager.load(scope_path)
         self._repeater_worker: RepeaterWorker | None = None
         self._proxy_worker: ProxyWorker | None = None
         self.proxy_status: QLabel | None = None
