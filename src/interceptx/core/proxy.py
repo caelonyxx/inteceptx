@@ -348,11 +348,36 @@ class ProxyServer:
 
         if values(headers, b"expect"):
             raise ProxyError("417 Expectation Failed")
-        if values(headers, b"upgrade") and not self._is_websocket_request(method, headers):
+        websocket_request = self._is_websocket_request(method, headers)
+        if values(headers, b"upgrade") and not websocket_request:
             raise ProxyError("501 Protocol Upgrade Not Supported")
-
+        if websocket_request:
+            if version != b"HTTP/1.1":
+                raise ProxyError("400 WebSocket Requires HTTP/1.1")
+            keys = values(headers, b"sec-websocket-key")
+            versions = values(headers, b"sec-websocket-version")
+            if len(keys) != 1 or versions != [b"13"]:
+                raise ProxyError("400 Invalid WebSocket Handshake")
+            try:
+                decoded_key = base64.b64decode(keys[0], validate=True)
+            except ValueError:
+                raise ProxyError("400 Invalid WebSocket Key") from None
+            if len(decoded_key) != 16:
+                raise ProxyError("400 Invalid WebSocket Key")
+            if values(headers, b"transfer-encoding"):
+                raise ProxyError("400 WebSocket Handshake Must Not Be Chunked")
+            lengths = values(headers, b"content-length")
+            if lengths and lengths != [b"0"]:
+                raise ProxyError("400 WebSocket Handshake Must Not Have A Request Body")
+            offered_protocols = [
+                token.strip()
+                for value in values(headers, b"sec-websocket-protocol")
+                for token in value.split(b",")
+            ]
+            if any(not _HEADER_NAME.fullmatch(token) for token in offered_protocols):
+                raise ProxyError("400 Invalid WebSocket Subprotocol")
         body, body_framed = await self._read_request_body(client_reader, headers)
-        if self._is_websocket_request(method, headers) and body:
+        if websocket_request and body:
             raise ProxyError("400 WebSocket Handshake Must Not Have A Request Body")
         keep_alive = self._keep_alive(version, headers)
         started_at = time.perf_counter()
@@ -541,10 +566,26 @@ class ProxyServer:
             raise ProxyError("502 Malformed WebSocket Response Headers") from None
         upgrade_values = [value.strip().lower() for value in values(response_headers, b"upgrade")]
         accept_values = values(response_headers, b"sec-websocket-accept")
+        requested_protocols = {
+            token.strip()
+            for value in values(headers, b"sec-websocket-protocol")
+            for token in value.split(b",")
+        }
+        selected_protocols = values(response_headers, b"sec-websocket-protocol")
+        selected_protocol_valid = (
+            not selected_protocols
+            or (
+                len(selected_protocols) == 1
+                and selected_protocols[0] in requested_protocols
+                and bool(_HEADER_NAME.fullmatch(selected_protocols[0]))
+            )
+        )
         if (
             b"websocket" not in upgrade_values
             or b"upgrade" not in tokens(response_headers, b"connection")
             or accept_values != [accept_key(keys[0])]
+            or not selected_protocol_valid
+            or values(response_headers, b"sec-websocket-extensions")
         ):
             raise ProxyError("502 Invalid WebSocket Handshake Response")
 
