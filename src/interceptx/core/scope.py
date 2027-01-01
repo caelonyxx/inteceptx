@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+import threading
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+
+from interceptx.core.paths import canonical_path, path_matches
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +28,8 @@ class ScopeRule:
             raise ValueError("At least one path prefix is required")
         if any(not prefix.startswith("/") or "?" in prefix or "#" in prefix for prefix in self.path_prefixes):
             raise ValueError("Path prefixes must be absolute URL paths without query or fragment")
+        if any(canonical_path(prefix) is None for prefix in self.path_prefixes):
+            raise ValueError("Path prefixes must not contain ambiguous encoding or dot segments")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,23 +46,31 @@ class ScopeManager:
     """Evaluate destinations against explicit allow and deny rules."""
 
     def __init__(self) -> None:
-        self._allowed: list[ScopeRule] = []
-        self._excluded: list[ScopeRule] = []
+        self._lock = threading.Lock()
+        self._state: tuple[tuple[ScopeRule, ...], tuple[ScopeRule, ...]] = ((), ())
 
     @property
     def rules(self) -> tuple[ScopeRule, ...]:
-        return tuple(self._allowed)
+        return self._state[0]
 
     def add_rule(self, rule: ScopeRule) -> None:
-        if rule not in self._allowed:
-            self._allowed.append(rule)
+        with self._lock:
+            allowed, excluded = self._state
+            if rule not in allowed:
+                self._state = (allowed + (rule,), excluded)
 
     def exclude(self, rule: ScopeRule) -> None:
-        if rule not in self._excluded:
-            self._excluded.append(rule)
+        with self._lock:
+            allowed, excluded = self._state
+            if rule not in excluded:
+                self._state = (allowed, excluded + (rule,))
 
     def remove_rule(self, rule: ScopeRule) -> None:
-        self._allowed.remove(rule)
+        with self._lock:
+            allowed, excluded = self._state
+            if rule not in allowed:
+                raise ValueError("rule is not in scope")
+            self._state = (tuple(item for item in allowed if item != rule), excluded)
 
     def evaluate(self, url: str) -> ScopeDecision:
         """Return a deny-by-default decision for an absolute HTTP(S) URL."""
@@ -74,12 +87,15 @@ class ScopeManager:
         except (ValueError, UnicodeError):
             return ScopeDecision(False, "Malformed URL or invalid host/port")
 
-        path = parsed.path or "/"
-        for rule in self._excluded:
+        path = canonical_path(parsed.path)
+        if path is None:
+            return ScopeDecision(False, "Ambiguous URL path", host, port)
+        allowed, excluded = self._state
+        for rule in excluded:
             if self._matches_host(host, rule) and port in rule.ports and self._matches_path(path, rule):
                 return ScopeDecision(False, "Destination matches an explicit exclusion", host, port)
 
-        for rule in self._allowed:
+        for rule in allowed:
             if (
                 self._matches_host(host, rule)
                 and port in rule.ports
@@ -97,12 +113,7 @@ class ScopeManager:
 
     @staticmethod
     def _matches_path(path: str, rule: ScopeRule) -> bool:
-        return any(
-            prefix == "/"
-            or path == prefix.rstrip("/")
-            or path.startswith(prefix.rstrip("/") + "/")
-            for prefix in rule.path_prefixes
-        )
+        return path_matches(path, rule.path_prefixes)
 
 
 def normalize_host(host: str) -> str:
