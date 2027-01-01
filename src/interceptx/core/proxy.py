@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from interceptx.core.certificates import CertificateAuthority
 from interceptx.core.scope import ScopeManager
 from interceptx.core.traffic import TrafficRecord, TrafficStore
+from interceptx.core.netpolicy import AddressDenied, open_connection
 
 
 _HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -228,9 +229,17 @@ class ProxyServer:
 
         started_at = time.perf_counter()
         try:
-            upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=self.upstream_ssl_context if scheme == "https" else None, server_hostname=host if scheme == "https" else None), timeout=self.connect_timeout
+            upstream_reader, upstream_writer = await open_connection(
+                decision.host or host,
+                port,
+                allow_private=decision.allow_private,
+                timeout=self.connect_timeout,
+                ssl_context=self.upstream_ssl_context if scheme == "https" else None,
             )
+        except AddressDenied:
+            raise ProxyError("403 Resolved Destination Is Outside Network Policy") from None
+        except asyncio.TimeoutError:
+            raise ProxyError("504 Upstream Connection Timed Out") from None
         except OSError:
             raise ProxyError("502 Bad Gateway") from None
         self._active_writers.add(upstream_writer)
@@ -335,9 +344,19 @@ class ProxyServer:
             await self._intercept_tls(host, port, client_reader, client_writer)
             return
 
-        upstream_reader, upstream_writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port), timeout=self.connect_timeout
-        )
+        try:
+            upstream_reader, upstream_writer = await open_connection(
+                decision.host or host,
+                port,
+                allow_private=decision.allow_private,
+                timeout=self.connect_timeout,
+            )
+        except AddressDenied:
+            raise ProxyError("403 Resolved Destination Is Outside Network Policy") from None
+        except asyncio.TimeoutError:
+            raise ProxyError("504 Upstream Connection Timed Out") from None
+        except OSError:
+            raise ProxyError("502 Bad Gateway") from None
         self._active_writers.add(upstream_writer)
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
