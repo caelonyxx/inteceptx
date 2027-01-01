@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Iterable
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _REDACTED = "[REDACTED]"
 _SENSITIVE_HEADERS = {
@@ -17,7 +19,78 @@ _SENSITIVE_HEADERS = {
     "cookie",
     "set-cookie",
     "x-api-key",
+    "x-auth-token",
+    "x-access-token",
+    "x-refresh-token",
+    "x-csrf-token",
+    "x-session-id",
+    "authentication-info",
 }
+_SENSITIVE_NAME = re.compile(
+    r"pass(word|wd)?$|secret|token|api[-_]?key|^(code|key|sig|signature|jwt|auth|"
+    r"authorization|session([-_]?id)?|sid|pwd)$", re.I
+)
+_SECRET_TEXT = re.compile(
+    r"(pass(word|wd)?|secret|token|api[-_]?key)[\"']?\\s*[=:>]|eyJ[\\w-]{10,}\\.", re.I
+)
+
+
+def _redact_pairs(text: str) -> str:
+    items = parse_qsl(text, keep_blank_values=True)
+    if not any(_SENSITIVE_NAME.search(key) for key, _ in items):
+        return text
+    return urlencode([(key, _REDACTED if _SENSITIVE_NAME.search(key) else value)
+                      for key, value in items], safe="[]")
+
+
+def _redact_url(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return _REDACTED
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path,
+                       _redact_pairs(parts.query), _REDACTED if parts.fragment else ""))
+
+
+def _redact_json(value):
+    if isinstance(value, dict):
+        return {key: _REDACTED if _SENSITIVE_NAME.search(key) else _redact_json(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(item) for item in value]
+    return value
+
+
+def _redact_body(headers: Iterable[tuple[str, str]], body: bytes) -> bytes:
+    if not body:
+        return b""
+    found = {name.lower(): value.lower() for name, value in headers}
+    kind = found.get("content-type", "").split(";", 1)[0].strip()
+    omitted = f"[BODY OMITTED: {len(body)} bytes]".encode()
+    if found.get("content-encoding", "identity") != "identity" or kind.startswith("multipart/"):
+        return omitted
+    try:
+        text = body.decode("utf-8")
+        if kind == "application/json" or kind.endswith("+json"):
+            return json.dumps(_redact_json(json.loads(text))).encode()
+        if kind == "application/x-www-form-urlencoded":
+            return _redact_pairs(text).encode()
+    except (ValueError, RecursionError):
+        return omitted
+    return omitted if _SECRET_TEXT.search(text) else body
+
+
+def _redact_header(name: str, value: str) -> str:
+    key = name.lower()
+    if key == "set-cookie":
+        first, separator, attributes = value.partition(";")
+        cookie, equals, _ = first.partition("=")
+        return f"{cookie}={_REDACTED}{separator}{attributes}" if equals else _REDACTED
+    if key in _SENSITIVE_HEADERS:
+        return _REDACTED
+    if key in {"location", "referer"}:
+        return _redact_url(value)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,10 +162,7 @@ class TrafficStore:
 
     @staticmethod
     def _headers(values: Iterable[tuple[str, str]]) -> str:
-        safe = [
-            (str(name), _REDACTED if str(name).lower() in _SENSITIVE_HEADERS else str(value))
-            for name, value in values
-        ]
+        safe = [(str(name), _redact_header(str(name), str(value))) for name, value in values]
         return json.dumps(safe, ensure_ascii=False)
 
     def add(self, record: TrafficRecord) -> int:
@@ -111,12 +181,12 @@ class TrafficStore:
                 (
                     captured_at,
                     record.method.upper(),
-                    record.url,
+                    _redact_url(record.url),
                     record.status_code,
                     self._headers(record.request_headers),
                     self._headers(record.response_headers),
-                    sqlite3.Binary(record.request_body),
-                    sqlite3.Binary(record.response_body),
+                    sqlite3.Binary(_redact_body(record.request_headers, record.request_body)),
+                    sqlite3.Binary(_redact_body(record.response_headers, record.response_body)),
                     record.duration_ms,
                 ),
             )
