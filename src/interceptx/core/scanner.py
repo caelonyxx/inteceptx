@@ -249,8 +249,12 @@ class FindingsStore:
             db.commit()
 
 
-    def apply_scan(self, findings: list[Finding]) -> tuple[int, int]:
-        """Atomically upsert current findings and mark previously-open findings stale."""
+    def apply_scan(
+        self,
+        findings: list[Finding],
+        scanned_urls: set[str],
+    ) -> tuple[int, int]:
+        """Upsert findings and reconcile only URLs included in this scan snapshot."""
         now = time.time()
         observed = {item.fingerprint for item in findings}
         rows = [
@@ -274,10 +278,18 @@ class FindingsStore:
                 "CREATE TEMP TABLE IF NOT EXISTS scan_observed "
                 "(fingerprint TEXT PRIMARY KEY)"
             )
+            db.execute(
+                "CREATE TEMP TABLE IF NOT EXISTS scan_urls (url TEXT PRIMARY KEY)"
+            )
             db.execute("DELETE FROM scan_observed")
+            db.execute("DELETE FROM scan_urls")
             db.executemany(
                 "INSERT INTO scan_observed(fingerprint) VALUES (?)",
                 ((fingerprint,) for fingerprint in observed),
+            )
+            db.executemany(
+                "INSERT INTO scan_urls(url) VALUES (?)",
+                ((url,) for url in scanned_urls),
             )
             db.executemany(
                 """
@@ -304,6 +316,7 @@ class FindingsStore:
                 UPDATE findings
                 SET status='not_observed'
                 WHERE status='open'
+                  AND url IN (SELECT url FROM scan_urls)
                   AND fingerprint NOT IN (SELECT fingerprint FROM scan_observed)
                 """
             )
@@ -367,5 +380,6 @@ def run_scan(
     if is_cancelled():
         return ScanResult(False, len(latest_by_url), len(observed))
 
-    observed_count, stale_count = findings_store.apply_scan(observed)
+    scanned_urls = set(latest_by_url)
+    observed_count, stale_count = findings_store.apply_scan(observed, scanned_urls)
     return ScanResult(True, len(latest_by_url), observed_count, stale_count)
