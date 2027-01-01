@@ -180,6 +180,10 @@ class FindingsStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.chmod(0o700)
+        except OSError:
+            pass
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS findings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -190,6 +194,10 @@ class FindingsStore:
                 first_seen REAL NOT NULL, last_seen REAL NOT NULL
             )""")
             db.commit()
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
 
     def upsert_many(self, findings: list[Finding]) -> int:
         now = time.time()
