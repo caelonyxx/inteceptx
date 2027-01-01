@@ -173,3 +173,16 @@ def test_decoder_rejects_malformed_base64url(value):
 
 def test_comparer_identical_messages_have_empty_diff():
     assert compare_text("same\nmessage\n", "same\nmessage\n") == ""
+
+
+
+def test_repeater_rejects_host_header_that_changes_authorized_route():
+    scope = ScopeManager()
+    scope.add_rule(ScopeRule("example.test", frozenset({80})))
+    request = HttpRequest(
+        "GET",
+        "http://example.test/",
+        (("Host", "other.example"),),
+    )
+    with pytest.raises(ValueError, match="Host header"):
+        send_repeater_request(request, scope)
