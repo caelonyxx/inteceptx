@@ -224,12 +224,14 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
         password = "local-test-password-123"
         ca = CertificateAuthority(tmp_path / "ca")
         ca.create(password)
-        leaf = ca.issue_host_certificate("127.0.0.1", password)
+        origin_ca = CertificateAuthority(tmp_path / "origin-ca")
+        origin_ca.create(password)
+        leaf = origin_ca.issue_host_certificate("127.0.0.1", password)
         origin_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         origin_context.load_cert_chain(
             str(leaf.certificate_path), str(leaf.private_key_path), password=password
         )
-        upstream_context = ssl.create_default_context(cafile=str(ca.certificate_path))
+        upstream_context = ssl.create_default_context(cafile=str(origin_ca.certificate_path))
         client_context = ssl.create_default_context(cafile=str(ca.certificate_path))
 
         async def origin(reader, writer):
