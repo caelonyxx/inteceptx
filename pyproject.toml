@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Desktop HTTP/S interception and authorized web security testing platform"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "InterceptX contributors" }]
 dependencies = ["PySide6>=6.7,<7", "cryptography>=42,<47"]
 
