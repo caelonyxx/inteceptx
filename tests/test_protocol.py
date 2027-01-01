@@ -35,18 +35,18 @@ def test_chunked_both_ways_on_one_persistent_connection():
     seen = []
 
     async def origin(reader, writer):
-        head = await reader.readuntil(b"\\r\\n\\r\\n")
+        head = await reader.readuntil(b"\r\n\r\n")
         seen.append(head + await reader.readexactly(5))
-        writer.write(b"HTTP/1.1 100 Continue\\r\\n\\r\\nHTTP/1.1 200 OK\\r\\n"
-                     b"Transfer-Encoding: chunked\\r\\n\\r\\n2\\r\\nok\\r\\n0\\r\\nX-T: 1\\r\\n\\r\\n")
+        writer.write(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"
+                     b"Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-T: 1\r\n\r\n")
         await writer.drain()
         writer.close()
 
     async def scenario(reader, writer, port):
         for _ in range(2):
-            writer.write(f"POST http://127.0.0.1:{port}/ HTTP/1.1\\r\\n".encode()
-                         + b"Transfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n0\\r\\n\\r\\n")
-            head = await reader.readuntil(b"\\r\\n\\r\\n")
+            writer.write(f"POST http://127.0.0.1:{port}/ HTTP/1.1\r\n".encode()
+                         + b"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+            head = await reader.readuntil(b"\r\n\r\n")
             assert b"Content-Length: 2" in head and b"keep-alive" in head
             assert await reader.readexactly(2) == b"ok"
         assert b"Content-Length: 5" in seen[0] and seen[0].endswith(b"hello")
@@ -56,32 +56,32 @@ def test_chunked_both_ways_on_one_persistent_connection():
 
 def test_websocket_relay_and_message_hook(tmp_path):
     async def origin(reader, writer):
-        head = await reader.readuntil(b"\\r\\n\\r\\n")
-        key = head.split(b"Sec-WebSocket-Key: ")[1].split(b"\\r\\n")[0]
-        writer.write(b"HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\n"
-                     b"Connection: Upgrade\\r\\nSec-WebSocket-Accept: " + accept_key(key) + b"\\r\\n\\r\\n")
+        head = await reader.readuntil(b"\r\n\r\n")
+        key = head.split(b"Sec-WebSocket-Key: ")[1].split(b"\r\n")[0]
+        writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                     b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept_key(key) + b"\r\n\r\n")
         frame = await reader.readexactly(2 + 4 + 5)
         mask, data = frame[2:6], frame[6:]
         plain = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
         writer.write(encode_websocket_frame(plain, 1))
         await reader.readexactly(8)
-        writer.write(encode_websocket_frame(b"\\x03\\xe8", 8))
+        writer.write(encode_websocket_frame(b"\x03\xe8", 8))
         await writer.drain()
         writer.close()
 
     store = TrafficStore(tmp_path / "t.sqlite3")
 
     async def scenario(reader, writer, port):
-        writer.write(f"GET http://127.0.0.1:{port}/ws HTTP/1.1\\r\\nUpgrade: websocket\\r\\n"
-                     "Connection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\n"
-                     "Sec-WebSocket-Version: 13\\r\\n\\r\\n".encode())
-        assert b" 101 " in await reader.readuntil(b"\\r\\n\\r\\n")
+        writer.write(f"GET http://127.0.0.1:{port}/ws HTTP/1.1\r\nUpgrade: websocket\r\n"
+                     "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                     "Sec-WebSocket-Version: 13\r\n\r\n".encode())
+        assert b" 101 " in await reader.readuntil(b"\r\n\r\n")
         mask = os.urandom(4)
         writer.write(encode_websocket_frame(b"he", 1, fin=False, mask=mask))
         writer.write(encode_websocket_frame(b"llo", 0, mask=mask))
         assert await reader.readexactly(7) == encode_websocket_frame(b"HELLO", 1)
-        writer.write(encode_websocket_frame(b"\\x03\\xe8", 8, mask=mask))
-        assert await reader.readexactly(4) == encode_websocket_frame(b"\\x03\\xe8", 8)
+        writer.write(encode_websocket_frame(b"\x03\xe8", 8, mask=mask))
+        assert await reader.readexactly(4) == encode_websocket_frame(b"\x03\xe8", 8)
         assert "WS-SEND-TEXT" in [r.method for r in store.list()]
 
     hook = lambda direction, opcode, data: data.upper() if direction == "send" else data
@@ -147,8 +147,8 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
     context.load_cert_chain(leaf.certificate_path, leaf.private_key_path, password)
 
     async def origin(reader, writer):
-        await reader.readuntil(b"\\r\\n\\r\\n")
-        writer.write(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok")
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         await writer.drain()
         writer.close()
 
@@ -164,15 +164,15 @@ def test_https_interception_serves_several_requests_per_connection(tmp_path):
         )
         reader, writer = await asyncio.open_connection(*await proxy.start())
         try:
-            writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\\r\\n\\r\\n".encode())
-            await reader.readuntil(b"\\r\\n\\r\\n")
+            writer.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n".encode())
+            await reader.readuntil(b"\r\n\r\n")
             await writer.start_tls(
                 ssl.create_default_context(cafile=str(ca.certificate_path)),
                 server_hostname="127.0.0.1",
             )
             for _ in range(3):
-                writer.write(b"GET / HTTP/1.1\\r\\n\\r\\n")
-                assert b" 200 " in await reader.readuntil(b"\\r\\n\\r\\n")
+                writer.write(b"GET / HTTP/1.1\r\n\r\n")
+                assert b" 200 " in await reader.readuntil(b"\r\n\r\n")
                 assert await reader.readexactly(2) == b"ok"
         finally:
             writer.close()
