@@ -91,7 +91,7 @@ class TrafficStore:
         if not record.method or not record.url:
             raise ValueError("method and url are required")
         captured_at = record.captured_at or time.time()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO traffic (
@@ -128,7 +128,7 @@ class TrafficStore:
             raise ValueError("limit must be between 1 and 1000")
         if type(offset) is not int or offset < 0:
             raise ValueError("offset must be a non-negative integer")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             rows = connection.execute(
                 """
                 SELECT id, captured_at, method, url, status_code, request_headers,
@@ -157,7 +157,7 @@ class TrafficStore:
         """Retrieve one exchange by its database identifier."""
         if type(record_id) is not int or record_id < 1:
             raise ValueError("record_id must be a positive integer")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             row = connection.execute(
                 """
                 SELECT id, captured_at, method, url, status_code, request_headers,
@@ -183,5 +183,5 @@ class TrafficStore:
 
     def count(self) -> int:
         """Return the current number of retained exchanges."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             return int(connection.execute("SELECT COUNT(*) FROM traffic").fetchone()[0])
