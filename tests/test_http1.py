@@ -129,3 +129,17 @@ def test_304_response_preserves_valid_content_length_without_reading_body():
     assert status == 304
     assert (b"Content-Length", b"12") in headers
     assert body == b""
+
+
+
+def test_informational_response_with_body_framing_is_rejected():
+    data = (
+        b"HTTP/1.1 103 Early Hints\r\n"
+        b"Content-Length: 4\r\n\r\n"
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    )
+    with pytest.raises(FramingError) as error:
+        asyncio.run(read_response(
+            _reader(data), b"GET", max_header=4096, max_body=4096, timeout=1.0
+        ))
+    assert error.value.status == 502
