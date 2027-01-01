@@ -58,7 +58,7 @@ pip-audit
 
 Cross-platform desktop bundles are built by the `Release builds` workflow for Windows, macOS, and Linux. Run it manually from the Actions tab, or push a version tag such as `v0.1.0`. Each platform bundle is uploaded as a workflow artifact for 30 days.
 
-The current automated bundles are **unsigned**. They are engineering/test builds, not notarized or code-signed installers. Before public distribution, configure platform signing identities, macOS notarization, and a verified release checksum/signature process. Users should verify downloads and obtain builds only from the project's official release workflow.
+On POSIX systems, the application now restricts the configuration, traffic-history, findings, and log directories/files to user-only permissions where supported. Traffic and findings databases remain local; captured request/response bodies are still stored when the capture layer supplies them, so protect the user account and device accordingly.\n\nThe current automated bundles are **unsigned**. They are engineering/test builds, not notarized or code-signed installers. Before public distribution, configure platform signing identities, macOS notarization, and a verified release checksum/signature process. Users should verify downloads and obtain builds only from the project's official release workflow.
 
 ## Project layout
 
