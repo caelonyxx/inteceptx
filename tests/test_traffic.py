@@ -48,3 +48,16 @@ def test_traffic_store_validates_pagination(tmp_path):
         pass
     else:
         raise AssertionError("zero page size should be rejected")
+
+
+def test_traffic_store_restricts_database_and_parent_permissions(tmp_path):
+    import os
+    import stat
+    import pytest
+
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are not available on Windows")
+    path = tmp_path / "private" / "traffic.sqlite3"
+    TrafficStore(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
