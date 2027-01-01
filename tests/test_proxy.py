@@ -233,10 +233,10 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
         client_context = ssl.create_default_context(cafile=str(ca.certificate_path))
 
         async def origin(reader, writer):
-            await reader.readuntil(b"\\r\\n\\r\\n")
+            await reader.readuntil(b"\r\n\r\n")
             writer.write(
-                b"HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n"
-                b"Connection: close\\r\\n\\r\\nhello"
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+                b"Connection: close\r\n\r\nhello"
             )
             await writer.drain()
             writer.close()
@@ -257,14 +257,14 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
         try:
             reader, writer = await asyncio.open_connection(host, port)
             writer.write(
-                f"CONNECT 127.0.0.1:{origin_port} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n".encode()
+                f"CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode()
             )
             await writer.drain()
-            assert (await reader.readuntil(b"\\r\\n\\r\\n")).startswith(
+            assert (await reader.readuntil(b"\r\n\r\n")).startswith(
                 b"HTTP/1.1 200 Connection Established"
             )
             await writer.start_tls(client_context, server_hostname="127.0.0.1")
-            writer.write(b"GET /secure HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n")
+            writer.write(b"GET /secure HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             await writer.drain()
             response = await reader.read()
             assert response.startswith(b"HTTP/1.1 200 OK")
