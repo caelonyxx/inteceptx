@@ -257,7 +257,7 @@ class ProxyServer:
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
             if self.traffic_store is not None:
                 response_head, separator, response_body = bytes(response).partition(_HEADER_END)
-                response_lines = response_head.split(b"\\r\\n")
+                response_lines = response_head.split(b"\r\n")
                 status_code = None
                 response_headers: list[tuple[str, str]] = []
                 if response_lines:
