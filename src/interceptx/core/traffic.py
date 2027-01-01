@@ -50,6 +50,10 @@ class TrafficStore:
         self.path = Path(path)
         self.max_records = max_records
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.path.parent.chmod(0o700)
+        except OSError:
+            pass
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
@@ -72,6 +76,10 @@ class TrafficStore:
                 "ON traffic(captured_at DESC)"
             )
             connection.commit()
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0)
