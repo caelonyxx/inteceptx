@@ -623,11 +623,14 @@ class ProxyServer:
             if self.traffic_store is None:
                 return
             message_type = "TEXT" if opcode == 1 else "BINARY"
+            safe_headers = (("Content-Type", "application/json"),) if opcode == 1 else ()
             self.traffic_store.add(
                 TrafficRecord(
                     method=f"WS-{direction.upper()}-{message_type}",
                     url=request_url,
                     status_code=101,
+                    request_headers=safe_headers if direction == "send" else (),
+                    response_headers=safe_headers if direction == "receive" else (),
                     request_body=payload if direction == "send" else b"",
                     response_body=payload if direction == "receive" else b"",
                 )
