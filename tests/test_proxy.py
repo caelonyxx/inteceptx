@@ -331,7 +331,7 @@ def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
 
 
 
-def test_proxy_stop_closes_active_and_semaphore_waiting_clients():
+def test_proxy_stop_closes_active_client_and_excess_clients_are_rejected():
     async def scenario():
         proxy = ProxyServer(
             ScopeManager(),
@@ -344,10 +344,11 @@ def test_proxy_stop_closes_active_and_semaphore_waiting_clients():
         second_reader, second_writer = await asyncio.open_connection(host, port)
         try:
             await asyncio.sleep(0.05)
-            assert len(proxy._client_tasks) == 2
+            assert len(proxy._client_tasks) == 1
+            excess_response = await asyncio.wait_for(second_reader.read(), 2)
+            assert excess_response.startswith(b"HTTP/1.1 503 ")
             await proxy.stop()
             assert await asyncio.wait_for(first_reader.read(), 2) == b""
-            assert await asyncio.wait_for(second_reader.read(), 2) == b""
             assert not proxy._client_tasks
             assert not proxy._active_writers
         finally:
