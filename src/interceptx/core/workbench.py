@@ -109,7 +109,10 @@ def send_repeater_request(
     if host_headers:
         try:
             authority = urlsplit("//" + host_headers[0])
-            host_port = authority.port or (443 if parsed.scheme == "https" else 80)
+            explicit_host_port = authority.port
+            host_port = explicit_host_port if explicit_host_port is not None else (
+                443 if parsed.scheme == "https" else 80
+            )
             if (
                 authority.hostname is None
                 or authority.username is not None
@@ -130,7 +133,12 @@ def send_repeater_request(
         raise ValueError("request exceeds configured size limit")
     _check_content_length(request.headers, request.body)
     host = parsed.hostname
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    explicit_port = parsed.port
+    port = explicit_port if explicit_port is not None else (
+        443 if parsed.scheme == "https" else 80
+    )
+    if not 1 <= port <= 65535:
+        raise ValueError("Repeater URL port is outside the valid range")
     path = parsed.path or "/"
     if any(ord(char) <= 32 or ord(char) == 127 for char in path + parsed.query):
         raise ValueError("Repeater URL path contains an invalid control or whitespace character")
