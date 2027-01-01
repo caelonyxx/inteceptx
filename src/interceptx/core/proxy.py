@@ -334,14 +334,49 @@ class ProxyServer:
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
-            try:
-                await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
-            except asyncio.TimeoutError:
-                pass
+            if self.intercept_https:
+                await self._intercept_tls(host, client_reader, client_writer)
+            else:
+                try:
+                    await self._tunnel(client_reader, client_writer, upstream_reader, upstream_writer)
+                except asyncio.TimeoutError:
+                    pass
         finally:
             upstream_writer.close()
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
             self._active_writers.discard(upstream_writer)
+
+    async def _intercept_tls(
+        self, host: str, client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        """Terminate client TLS with an explicit local CA and relay HTTPS requests."""
+        assert self.certificate_authority is not None and self.ca_password is not None
+        issued = await asyncio.to_thread(
+            self.certificate_authority.issue_host_certificate, host, self.ca_password
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(
+            str(issued.certificate_path), str(issued.private_key_path), password=self.ca_password
+        )
+        await asyncio.wait_for(
+            client_writer.start_tls(context, ssl_handshake_timeout=self.io_timeout),
+            timeout=self.io_timeout + 1,
+        )
+        header = await asyncio.wait_for(
+            client_reader.readuntil(_HEADER_END), timeout=self.io_timeout
+        )
+        if len(header) > self.max_header_bytes:
+            raise ProxyError("431 Request Header Fields Too Large")
+        method, target, version, headers = self._parse_request_head(header)
+        if method == b"CONNECT":
+            raise ProxyError("400 Nested CONNECT Is Not Supported")
+        if target.startswith(b"/"):
+            target = b"https://" + host.encode("idna") + target
+        await self._handle_http(
+            method, target, version, headers, client_reader, client_writer, scheme="https"
+        )
 
     async def _tunnel(
         self,
