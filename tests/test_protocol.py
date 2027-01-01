@@ -3,6 +3,16 @@ import os
 import socket
 import ssl
 
+from interceptx.core import netpolicy
+from interceptx.core.certificates import CertificateAuthority
+from interceptx.core.proxy import ProxyServer
+from interceptx.core.scanner import FindingsStore, run_scan
+from interceptx.core.scope import ScopeManager, ScopeRule
+from interceptx.core.smoke import run_smoke
+from interceptx.core.traffic import TrafficRecord, TrafficStore
+from interceptx.core.websocket import accept_key
+from interceptx.core.workbench import encode_websocket_frame
+
 async def _start_client_tls(writer, context, server_hostname):
     start_tls = getattr(writer, "start_tls", None)
     if start_tls is not None:
@@ -24,15 +34,6 @@ async def _start_client_tls(writer, context, server_hostname):
 
 import pytest
 
-from interceptx.core import netpolicy
-from interceptx.core.certificates import CertificateAuthority
-from interceptx.core.proxy import ProxyServer
-from interceptx.core.scanner import FindingsStore, run_scan
-from interceptx.core.scope import ScopeManager, ScopeRule
-from interceptx.core.smoke import run_smoke
-from interceptx.core.traffic import TrafficRecord, TrafficStore
-from interceptx.core.websocket import accept_key
-from interceptx.core.workbench import encode_websocket_frame
 
 
 async def _with_proxy(origin, scenario, **options):
