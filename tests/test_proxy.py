@@ -210,6 +210,15 @@ def test_http_forwarding_persists_redacted_traffic(tmp_path):
     asyncio.run(scenario())
 
 
+def test_tls_interception_requires_explicit_ca():
+    try:
+        ProxyServer(ScopeManager(), intercept_https=True)
+    except ValueError as exc:
+        assert "initialized CA" in str(exc)
+    else:
+        raise AssertionError("TLS interception without a CA was accepted")
+
+
 def test_connect_intercepts_tls_and_records_https_exchange(tmp_path):
     async def scenario():
         password = "local-test-password-123"
