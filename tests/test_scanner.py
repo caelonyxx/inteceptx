@@ -226,3 +226,25 @@ def test_finding_fingerprint_is_stable_when_evidence_changes():
     second_finding = next(item for item in second if item.rule_id == "INFO-SERVER-VERSION")
     assert first_finding.evidence != second_finding.evidence
     assert first_finding.fingerprint == second_finding.fingerprint
+
+
+
+def test_empty_or_expired_capture_history_does_not_mark_unscanned_findings_stale(tmp_path):
+    from interceptx.core.scanner import run_scan
+    from interceptx.core.traffic import TrafficRecord, TrafficStore
+
+    traffic = TrafficStore(tmp_path / "traffic.sqlite3")
+    store = FindingsStore(tmp_path / "findings.sqlite3")
+    traffic.add(TrafficRecord("GET", "https://kept.example/", 200))
+    run_scan(traffic, store)
+    hsts = next(
+        item for item in store.list("open") if item.rule_id == "HDR-HSTS"
+    )
+    before = store.list("open")
+
+    empty_traffic = TrafficStore(tmp_path / "empty.sqlite3")
+    result = run_scan(empty_traffic, store)
+    assert result.completed
+    assert result.records_scanned == 0
+    assert store.list("open") == before
+    assert any(item.fingerprint == hsts.fingerprint for item in store.list("open"))
