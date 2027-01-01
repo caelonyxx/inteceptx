@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
     QPushButton, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem,
-    QTextBrowser, QVBoxLayout, QWidget,
+    QTextBrowser, QVBoxLayout, QWidget, QLineEdit,
 )
 from interceptx.core.traffic import TrafficRecord, TrafficStore
 
@@ -30,6 +30,7 @@ class MainWindow(QMainWindow):
         self.navigation.setObjectName("mainNavigation")
         self.navigation.setFixedWidth(210)
         self.pages = QStackedWidget()
+        self.history_filter: QLineEdit | None = None
         self.history_table: QTableWidget | None = None
         self.history_detail: QTextBrowser | None = None
         for name in NAV_ITEMS:
