@@ -49,7 +49,7 @@ class HttpResponse:
     def to_text(self) -> str:
         head = [f"HTTP/1.1 {self.status} {self.reason}"]
         head.extend(f"{name}: {value}" for name, value in self.headers)
-        return "\\r\\n".join(head) + "\\r\\n\\r\\n" + self.body.decode("utf-8", errors="replace")
+        return "\r\n".join(head) + "\r\n\r\n" + self.body.decode("utf-8", errors="replace")
 
 
 def send_repeater_request(request: HttpRequest, scope, *, timeout: float = 15.0, max_response_bytes: int = 10_000_000) -> HttpResponse:
