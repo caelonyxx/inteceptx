@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from interceptx.core.scope import normalize_host
+
 
 class AddressDenied(PermissionError):
     """The requested host resolves to an address forbidden by scope policy."""
@@ -107,6 +109,8 @@ def _permitted(
 def _normalize_allowed_networks(
     networks: tuple[str, ...] | list[str],
 ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    if not isinstance(networks, (tuple, list)):
+        raise AddressDenied("Private network policy must be a list or tuple of CIDRs")
     normalized = []
     for value in networks:
         if not isinstance(value, str):
@@ -131,6 +135,8 @@ def _validate_records(
     allow_private: bool,
     allowed_private_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (),
 ) -> list[ResolvedAddress]:
+    if type(allow_private) is not bool:
+        raise ValueError("allow_private must be a boolean")
     validated: list[ResolvedAddress] = []
     denied: list[str] = []
     seen: set[tuple[int, str, tuple[Any, ...]]] = set()
@@ -170,8 +176,9 @@ def _resolve_records(host: str, port: int, timeout: float) -> list[tuple[Any, ..
         raise ValueError("host must be a non-empty hostname")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("port must be between 1 and 65535")
-    if timeout <= 0:
-        raise ValueError("timeout must be positive")
+    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 and 300 seconds")
+    host = normalize_host(host)
     future = _DNS_EXECUTOR.submit(
         socket.getaddrinfo,
         host,
@@ -194,8 +201,9 @@ async def _resolve_records_async(host: str, port: int, timeout: float) -> list[t
         raise ValueError("host must be a non-empty hostname")
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("port must be between 1 and 65535")
-    if timeout <= 0:
-        raise ValueError("timeout must be positive")
+    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 and 300 seconds")
+    host = normalize_host(host)
     loop = asyncio.get_running_loop()
     future = _DNS_EXECUTOR.submit(
         socket.getaddrinfo,
@@ -284,8 +292,13 @@ async def open_connection(
     ssl_context=None,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """Open an asyncio stream to a validated address, preserving TLS hostname checks."""
-    if timeout <= 0:
-        raise ValueError("timeout must be positive")
+    if type(timeout) not in (int, float) or not 0 < timeout <= 300:
+        raise ValueError("timeout must be between 0 and 300 seconds")
+    if ssl_context is not None and (
+        ssl_context.verify_mode != ssl.CERT_REQUIRED
+        or not ssl_context.check_hostname
+    ):
+        raise ValueError("upstream TLS must require CA and hostname verification")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     records = await _resolve_records_async(host, port, timeout)
