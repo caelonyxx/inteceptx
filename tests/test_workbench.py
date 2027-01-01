@@ -160,5 +160,5 @@ def test_repeater_response_renders_http_status_headers_and_body():
 
     response = HttpResponse(200, "OK", (("Content-Type", "text/plain"),), b"hello")
     assert response.to_text() == (
-        "HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\nhello"
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello"
     )
