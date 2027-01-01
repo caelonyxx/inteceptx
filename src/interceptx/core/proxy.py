@@ -13,6 +13,12 @@ import time
 from urllib.parse import urlsplit
 
 from interceptx.core.certificates import CertificateAuthority
+from interceptx.core.http1 import (
+    FramingError, framing, parse_headers, read_block, read_chunked, read_response, tokens, values,
+)
+from interceptx.core.netpolicy import AddressDenied, open_connection
+from interceptx.core.scope import normalize_host
+from interceptx.core.websocket import ProtocolError, accept_key, relay as websocket_relay
 from interceptx.core.scope import ScopeManager
 from interceptx.core.traffic import TrafficRecord, TrafficStore
 from interceptx.core.netpolicy import AddressDenied, open_connection
@@ -46,6 +52,10 @@ class ProxyServer:
         ca_password: str | None = None,
         intercept_https: bool = False,
         upstream_ssl_context: ssl.SSLContext | None = None,
+        websocket_hook=None,
+        max_websocket_message_bytes: int = 10_000_000,
+        websocket_idle_timeout: float = 600.0,
+        max_requests_per_connection: int = 100,
     ) -> None:
         if host not in {"127.0.0.1", "::1", "localhost"}:
             raise ValueError("Proxy listener must bind to loopback")
@@ -53,7 +63,10 @@ class ProxyServer:
             raise ValueError("port must be between 0 and 65535")
         if min(connect_timeout, io_timeout) <= 0:
             raise ValueError("timeouts must be positive")
-        limits = (max_header_bytes, max_body_bytes, max_response_bytes, max_connections)
+        limits = (
+            max_header_bytes, max_body_bytes, max_response_bytes, max_connections,
+            max_websocket_message_bytes, max_requests_per_connection,
+        )
         if any(type(limit) is not int or limit <= 0 for limit in limits):
             raise ValueError("proxy limits must be positive integers")
         self.scope = scope
@@ -64,6 +77,10 @@ class ProxyServer:
         self.ca_password = ca_password
         self.intercept_https = intercept_https
         self.upstream_ssl_context = upstream_ssl_context or ssl.create_default_context()
+        self.websocket_hook = websocket_hook
+        self.max_websocket_message_bytes = max_websocket_message_bytes
+        self.websocket_idle_timeout = websocket_idle_timeout
+        self.max_requests_per_connection = max_requests_per_connection
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
@@ -121,22 +138,15 @@ class ProxyServer:
         async with self._semaphore:
             self._active_writers.add(writer)
             try:
-                header = await asyncio.wait_for(
-                    reader.readuntil(_HEADER_END), timeout=self.io_timeout
-                )
-                if len(header) > self.max_header_bytes:
-                    raise ProxyError("431 Request Header Fields Too Large")
-                method, target, version, headers = self._parse_request_head(header)
-                if method == b"CONNECT":
-                    await self._handle_connect(target, reader, writer, headers)
-                else:
-                    await self._handle_http(method, target, version, headers, reader, writer)
+                await self._serve_http_session(reader, writer)
             except asyncio.LimitOverrunError:
                 await self._send_error(writer, 431, "Request Header Fields Too Large")
             except asyncio.IncompleteReadError:
                 pass
             except asyncio.TimeoutError:
                 await self._send_error(writer, 504, "Gateway Timeout")
+            except FramingError as exc:
+                await self._send_error(writer, exc.status, exc.reason)
             except ProxyError as exc:
                 code, _, reason = str(exc).partition(" ")
                 await self._send_error(writer, int(code), reason or "Proxy Error")
@@ -146,6 +156,60 @@ class ProxyServer:
                 writer.close()
                 await asyncio.gather(writer.wait_closed(), return_exceptions=True)
                 self._active_writers.discard(writer)
+
+    @staticmethod
+    def _parse_request_head(
+        header: bytes,
+    ) -> tuple[bytes, bytes, bytes, list[tuple[bytes, bytes]]]:
+        lines = header[:-4].split(b"\r\n")
+        if not lines:
+            raise ProxyError("400 Bad Request")
+        parts = lines[0].split(b" ")
+        if (
+            len(parts) != 3
+            or parts[2] not in {b"HTTP/1.0", b"HTTP/1.1"}
+            or not _HEADER_NAME.fullmatch(parts[0])
+            or not parts[1]
+        ):
+            raise ProxyError("400 Bad Request")
+        try:
+            headers = parse_headers(lines[1:])
+        except FramingError as exc:
+            raise ProxyError(f"{exc.status} {exc.reason}") from None
+        return parts[0].upper(), parts[1], parts[2], headers
+
+    async def _read_request(
+        self, reader: asyncio.StreamReader
+    ) -> tuple[bytes, bytes, bytes, list[tuple[bytes, bytes]]]:
+        header = await read_block(reader, self.max_header_bytes, self.io_timeout)
+        return self._parse_request_head(header)
+
+    async def _serve_http_session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        scheme: str = "http",
+        tls_host: str | None = None,
+        tls_port: int | None = None,
+    ) -> None:
+        for _ in range(self.max_requests_per_connection):
+            try:
+                method, target, version, headers = await self._read_request(reader)
+            except asyncio.IncompleteReadError as exc:
+                if exc.partial:
+                    raise ProxyError("400 Incomplete Request Header") from None
+                return
+            if method == b"CONNECT":
+                await self._handle_connect(target, reader, writer, headers)
+                return
+            keep_alive = await self._handle_http(
+                method, target, version, headers, reader, writer,
+                scheme=scheme, tls_host=tls_host, tls_port=tls_port,
+            )
+            if not keep_alive:
+                return
+        await self._send_error(writer, 429, "Connection Request Limit Reached")
 
     @staticmethod
     def _parse_request_head(
@@ -173,24 +237,97 @@ class ProxyServer:
             headers.append((name, value))
         return method.upper(), target, version, headers
 
-    def _request_body_length(self, headers: list[tuple[bytes, bytes]]) -> int:
-        transfer_encoding = [
-            value for name, value in headers if name.lower() == b"transfer-encoding"
-        ]
-        if transfer_encoding:
-            raise ProxyError("501 Transfer-Encoding Not Supported")
-        lengths = [value for name, value in headers if name.lower() == b"content-length"]
-        if len(lengths) > 1:
-            raise ProxyError("400 Ambiguous Content-Length")
-        if not lengths:
-            return 0
-        value = lengths[0]
-        if not value.isdigit():
-            raise ProxyError("400 Invalid Content-Length")
-        length = int(value)
+    @staticmethod
+    def _keep_alive(version: bytes, headers: list[tuple[bytes, bytes]]) -> bool:
+        connection = tokens(headers, b"connection") | tokens(headers, b"proxy-connection")
+        if b"close" in connection:
+            return False
+        return version == b"HTTP/1.1" or b"keep-alive" in connection
+
+    async def _read_request_body(
+        self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]]
+    ) -> tuple[bytes, bool]:
+        try:
+            is_chunked, length = framing(headers)
+        except FramingError as exc:
+            raise ProxyError(f"{exc.status} {exc.reason}") from None
+        if is_chunked:
+            try:
+                return await read_chunked(reader, self.max_body_bytes, self.io_timeout), True
+            except FramingError as exc:
+                raise ProxyError(f"{exc.status} {exc.reason}") from None
+        if length is None:
+            return b"", False
         if length > self.max_body_bytes:
             raise ProxyError("413 Request Entity Too Large")
-        return length
+        try:
+            return await asyncio.wait_for(
+                reader.readexactly(length), timeout=self.io_timeout
+            ), True
+        except asyncio.IncompleteReadError:
+            raise ProxyError("400 Incomplete Request Body") from None
+
+    @staticmethod
+    def _is_websocket_request(
+        method: bytes, headers: list[tuple[bytes, bytes]]
+    ) -> bool:
+        upgrades = [value.strip().lower() for value in values(headers, b"upgrade")]
+        return (
+            method == b"GET"
+            and b"websocket" in upgrades
+            and b"upgrade" in tokens(headers, b"connection")
+        )
+
+    @staticmethod
+    def _request_url(
+        target: bytes, scheme: str, tls_host: str | None, tls_port: int | None
+    ):
+        try:
+            target_text = target.decode("ascii")
+            if scheme == "https" and target_text.startswith("/"):
+                host = tls_host or ""
+                if ":" in host and not host.startswith("["):
+                    host = "[" + host + "]"
+                authority = host
+                if tls_port is not None and tls_port != 443:
+                    authority += ":" + str(tls_port)
+                target_text = "https://" + authority + target_text
+            parsed = urlsplit(target_text)
+            if (
+                parsed.scheme.lower() != scheme
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.fragment
+            ):
+                raise ValueError
+            host = normalize_host(parsed.hostname)
+            port = parsed.port or (443 if scheme == "https" else 80)
+            if not 1 <= port <= 65535:
+                raise ValueError
+            return target_text, parsed, host, port
+        except (UnicodeError, ValueError):
+            raise ProxyError("400 Absolute-form HTTP URL Required") from None
+
+    @staticmethod
+    def _validate_tls_host_header(
+        headers: list[tuple[bytes, bytes]], tls_host: str, tls_port: int
+    ) -> None:
+        host_values = values(headers, b"host")
+        if len(host_values) > 1:
+            raise ProxyError("400 Duplicate Host Header")
+        if not host_values:
+            return
+        try:
+            authority = urlsplit("//" + host_values[0].decode("ascii"))
+            if authority.hostname is None:
+                raise ValueError
+            if normalize_host(authority.hostname) != normalize_host(tls_host):
+                raise ValueError
+            if authority.port is not None and authority.port != tls_port:
+                raise ValueError
+        except (UnicodeError, ValueError):
+            raise ProxyError("421 Request Host Does Not Match CONNECT Authority") from None
 
     async def _handle_http(
         self,
@@ -202,31 +339,27 @@ class ProxyServer:
         client_writer: asyncio.StreamWriter,
         *,
         scheme: str = "http",
-    ) -> None:
-        try:
-            url = target.decode("ascii")
-            parsed = urlsplit(url)
-            if parsed.scheme.lower() != scheme or not parsed.hostname:
-                raise ValueError
-            if parsed.username is not None or parsed.password is not None or parsed.fragment:
-                raise ValueError
-            host = parsed.hostname
-            port = parsed.port or (443 if scheme == "https" else 80)
-        except (UnicodeError, ValueError):
-            raise ProxyError("400 Absolute-form HTTP URL Required") from None
-
-        decision = self.scope.evaluate(url)
+        tls_host: str | None = None,
+        tls_port: int | None = None,
+    ) -> bool:
+        request_url, parsed, host, port = self._request_url(
+            target, scheme, tls_host, tls_port
+        )
+        decision = self.scope.evaluate(request_url)
         if not decision.allowed:
             raise ProxyError("403 Destination Outside Configured Scope")
-        if any(name.lower() == b"expect" for name, _ in headers):
-            raise ProxyError("417 Expectation Failed")
-        if any(name.lower() == b"upgrade" for name, _ in headers):
-            raise ProxyError("501 Protocol Upgrade Not Supported")
-        body_length = self._request_body_length(headers)
-        body = await asyncio.wait_for(
-            client_reader.readexactly(body_length), timeout=self.io_timeout
-        )
+        if tls_host is not None:
+            if decision.host != normalize_host(tls_host):
+                raise ProxyError("421 Request Host Does Not Match CONNECT Authority")
+            self._validate_tls_host_header(headers, tls_host, tls_port or 443)
 
+        if values(headers, b"expect"):
+            raise ProxyError("417 Expectation Failed")
+        if values(headers, b"upgrade") and not self._is_websocket_request(method, headers):
+            raise ProxyError("501 Protocol Upgrade Not Supported")
+
+        body, body_framed = await self._read_request_body(client_reader, headers)
+        keep_alive = self._keep_alive(version, headers)
         started_at = time.perf_counter()
         try:
             upstream_reader, upstream_writer = await open_connection(
@@ -240,80 +373,208 @@ class ProxyServer:
             raise ProxyError("403 Resolved Destination Is Outside Network Policy") from None
         except asyncio.TimeoutError:
             raise ProxyError("504 Upstream Connection Timed Out") from None
-        except OSError:
+        except (OSError, ssl.SSLError):
             raise ProxyError("502 Bad Gateway") from None
+
         self._active_writers.add(upstream_writer)
         try:
+            if self._is_websocket_request(method, headers):
+                await self._websocket_upgrade(
+                    method, parsed, headers, upstream_reader, upstream_writer,
+                    client_reader, client_writer, request_url,
+                )
+                return False
+
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
             outgoing = [method + b" " + path.encode("ascii") + b" " + version]
-            connection_tokens = {
-                token.strip().lower()
-                for name, value in headers
-                if name.lower() == b"connection"
-                for token in value.split(b",")
-            }
+            connection_tokens = tokens(headers, b"connection") | tokens(headers, b"proxy-connection")
             removed = connection_tokens | {
                 b"connection", b"proxy-connection", b"proxy-authorization",
-                b"keep-alive", b"te", b"trailer", b"upgrade",
+                b"keep-alive", b"te", b"trailer", b"transfer-encoding",
+                b"upgrade", b"content-length", b"host", b"expect",
             }
-            kept = [
-                (name, value)
-                for name, value in headers
-                if name.lower() not in removed and name.lower() != b"host"
-            ]
-            authority = parsed.netloc.encode("ascii")
-            kept.append((b"Host", authority))
+            kept = [(name, value) for name, value in headers if name.lower() not in removed]
+            kept.append((b"Host", parsed.netloc.encode("ascii")))
+            if body_framed:
+                kept.append((b"Content-Length", str(len(body)).encode("ascii")))
             kept.append((b"Connection", b"close"))
             outgoing.extend(name + b": " + value for name, value in kept)
             upstream_writer.write(b"\r\n".join(outgoing) + _HEADER_END + body)
             await asyncio.wait_for(upstream_writer.drain(), timeout=self.io_timeout)
 
-            response = bytearray()
-            while True:
-                chunk = await asyncio.wait_for(upstream_reader.read(65_536), timeout=self.io_timeout)
-                if not chunk:
-                    break
-                response.extend(chunk)
-                if len(response) > self.max_response_bytes:
-                    raise ProxyError("502 Upstream Response Exceeds Configured Limit")
-            client_writer.write(response)
+            try:
+                status, status_line, response_headers, response_body = await read_response(
+                    upstream_reader,
+                    method,
+                    max_header=self.max_header_bytes,
+                    max_body=self.max_response_bytes,
+                    timeout=self.io_timeout,
+                )
+            except FramingError as exc:
+                raise ProxyError(f"{exc.status} {exc.reason}") from None
+
+            if status == 101:
+                raise ProxyError("502 Unexpected Protocol Upgrade From Upstream")
+            self._write_http_response(
+                client_writer, version, method, status, status_line,
+                response_headers, response_body, keep_alive,
+            )
             await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
+
             if self.traffic_store is not None:
-                response_head, separator, response_body = bytes(response).partition(_HEADER_END)
-                response_lines = response_head.split(b"\r\n")
-                status_code = None
-                response_headers: list[tuple[str, str]] = []
-                if response_lines:
-                    status_parts = response_lines[0].split(b" ", 2)
-                    if len(status_parts) >= 2 and status_parts[1].isdigit():
-                        status_code = int(status_parts[1])
-                for line in response_lines[1:]:
-                    if b":" in line:
-                        name, value = line.split(b":", 1)
-                        response_headers.append((
-                            name.decode("latin-1"), value.strip().decode("latin-1")
-                        ))
                 self.traffic_store.add(
                     TrafficRecord(
                         method=method.decode("ascii"),
-                        url=url,
-                        status_code=status_code,
+                        url=request_url,
+                        status_code=status,
                         request_headers=tuple(
                             (name.decode("latin-1"), value.decode("latin-1"))
                             for name, value in headers
                         ),
-                        response_headers=tuple(response_headers),
+                        response_headers=tuple(
+                            (name.decode("latin-1"), value.decode("latin-1"))
+                            for name, value in response_headers
+                        ),
                         request_body=body,
-                        response_body=response_body if separator else b"",
+                        response_body=response_body,
                         duration_ms=(time.perf_counter() - started_at) * 1000,
                     )
                 )
+            return keep_alive
         finally:
             upstream_writer.close()
             await asyncio.gather(upstream_writer.wait_closed(), return_exceptions=True)
             self._active_writers.discard(upstream_writer)
+
+    @staticmethod
+    def _write_http_response(
+        writer: asyncio.StreamWriter,
+        request_version: bytes,
+        method: bytes,
+        status: int,
+        status_line: bytes,
+        headers: list[tuple[bytes, bytes]],
+        body: bytes,
+        keep_alive: bool,
+    ) -> None:
+        reason = status_line.split(b" ", 1)[1]
+        lines = [request_version + b" " + str(status).encode("ascii") + b" " + reason]
+        connection_tokens = tokens(headers, b"connection")
+        removed = connection_tokens | {
+            b"connection", b"proxy-connection", b"keep-alive",
+            b"transfer-encoding", b"trailer", b"upgrade",
+        }
+        body_forbidden = method == b"HEAD" or status in (204, 304) or 100 <= status < 200
+        for name, value in headers:
+            lower = name.lower()
+            if lower in removed:
+                continue
+            if lower == b"content-length" and not body_forbidden:
+                continue
+            if status == 204 and lower == b"content-length":
+                continue
+            lines.append(name + b": " + value)
+        if not body_forbidden and status != 204:
+            lines.append(b"Content-Length: " + str(len(body)).encode("ascii"))
+        lines.append(
+            b"Connection: " + (b"keep-alive" if keep_alive else b"close")
+        )
+        writer.write(
+            b"\r\n".join(lines) + _HEADER_END + (b"" if body_forbidden else body)
+        )
+
+    async def _websocket_upgrade(
+        self,
+        method: bytes,
+        parsed,
+        headers: list[tuple[bytes, bytes]],
+        upstream_reader: asyncio.StreamReader,
+        upstream_writer: asyncio.StreamWriter,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+        request_url: str,
+    ) -> None:
+        keys = values(headers, b"sec-websocket-key")
+        versions = values(headers, b"sec-websocket-version")
+        if len(keys) != 1 or versions != [b"13"]:
+            raise ProxyError("400 Invalid WebSocket Handshake")
+        try:
+            decoded_key = base64.b64decode(keys[0], validate=True)
+        except ValueError:
+            raise ProxyError("400 Invalid WebSocket Key") from None
+        if len(decoded_key) != 16:
+            raise ProxyError("400 Invalid WebSocket Key")
+
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        connection_tokens = tokens(headers, b"connection") | tokens(headers, b"proxy-connection")
+        removed = connection_tokens | {
+            b"connection", b"proxy-connection", b"proxy-authorization",
+            b"host", b"keep-alive", b"upgrade", b"sec-websocket-extensions",
+            b"content-length", b"transfer-encoding",
+        }
+        kept = [(name, value) for name, value in headers if name.lower() not in removed]
+        kept.extend([
+            (b"Host", parsed.netloc.encode("ascii")),
+            (b"Connection", b"Upgrade"),
+            (b"Upgrade", b"websocket"),
+        ])
+        request = [method + b" " + path.encode("ascii") + b" HTTP/1.1"]
+        request.extend(name + b": " + value for name, value in kept)
+        upstream_writer.write(b"\r\n".join(request) + _HEADER_END)
+        await asyncio.wait_for(upstream_writer.drain(), timeout=self.io_timeout)
+
+        response_block = await read_block(
+            upstream_reader, self.max_header_bytes, self.io_timeout
+        )
+        lines = response_block[:-4].split(b"\r\n")
+        if not lines or not re.fullmatch(
+            rb"HTTP/1\.[01] 101(?: [^\r\n]*)?", lines[0]
+        ):
+            raise ProxyError("502 Upstream Rejected WebSocket Upgrade")
+        try:
+            response_headers = parse_headers(lines[1:])
+        except FramingError:
+            raise ProxyError("502 Malformed WebSocket Response Headers") from None
+        upgrade_values = [value.strip().lower() for value in values(response_headers, b"upgrade")]
+        accept_values = values(response_headers, b"sec-websocket-accept")
+        if (
+            b"websocket" not in upgrade_values
+            or b"upgrade" not in tokens(response_headers, b"connection")
+            or accept_values != [accept_key(keys[0])]
+        ):
+            raise ProxyError("502 Invalid WebSocket Handshake Response")
+
+        client_writer.write(response_block)
+        await asyncio.wait_for(client_writer.drain(), timeout=self.io_timeout)
+
+        def record(direction: str, opcode: int, payload: bytes) -> None:
+            if self.traffic_store is None:
+                return
+            message_type = "TEXT" if opcode == 1 else "BINARY"
+            self.traffic_store.add(
+                TrafficRecord(
+                    method=f"WS-{direction.upper()}-{message_type}",
+                    url=request_url,
+                    status_code=101,
+                    request_body=payload if direction == "send" else b"",
+                    response_body=payload if direction == "receive" else b"",
+                )
+            )
+
+        try:
+            await websocket_relay(
+                client_reader, client_writer, upstream_reader, upstream_writer,
+                record=record,
+                hook=self.websocket_hook,
+                limit=self.max_websocket_message_bytes,
+                idle_timeout=self.websocket_idle_timeout,
+            )
+        except (ProtocolError, asyncio.TimeoutError):
+            return
 
     async def _handle_connect(
         self,
@@ -374,7 +635,7 @@ class ProxyServer:
         self, host: str, port: int, client_reader: asyncio.StreamReader,
         client_writer: asyncio.StreamWriter,
     ) -> None:
-        """Terminate client TLS with an explicit local CA and relay HTTPS requests."""
+        """Terminate client TLS, then serve multiple scoped HTTPS requests."""
         assert self.certificate_authority is not None and self.ca_password is not None
         context = self._tls_contexts.get(host)
         if context is None:
@@ -385,7 +646,9 @@ class ProxyServer:
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(["http/1.1"])
             context.load_cert_chain(
-                str(issued.certificate_path), str(issued.private_key_path), password=self.ca_password
+                str(issued.certificate_path),
+                str(issued.private_key_path),
+                password=self.ca_password,
             )
             self._tls_contexts[host] = context
         await asyncio.wait_for(
@@ -395,21 +658,8 @@ class ProxyServer:
         ssl_object = client_writer.get_extra_info("ssl_object")
         if ssl_object is not None and ssl_object.selected_alpn_protocol() not in {None, "http/1.1"}:
             raise ProxyError("501 Negotiated HTTP protocol is not supported")
-        header = await asyncio.wait_for(
-            client_reader.readuntil(_HEADER_END), timeout=self.io_timeout
-        )
-        if len(header) > self.max_header_bytes:
-            raise ProxyError("431 Request Header Fields Too Large")
-        method, target, version, headers = self._parse_request_head(header)
-        if method == b"CONNECT":
-            raise ProxyError("400 Nested CONNECT Is Not Supported")
-        if target.startswith(b"/"):
-            authority = host.encode("idna")
-            if port != 443:
-                authority += b":" + str(port).encode("ascii")
-            target = b"https://" + authority + target
-        await self._handle_http(
-            method, target, version, headers, client_reader, client_writer, scheme="https"
+        await self._serve_http_session(
+            client_reader, client_writer, scheme="https", tls_host=host, tls_port=port
         )
 
     async def _tunnel(
