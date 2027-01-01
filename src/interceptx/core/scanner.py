@@ -341,21 +341,11 @@ def run_scan(
         return ScanResult(False, 0, 0)
 
     latest_by_url = {}
-    offset = 0
-    while True:
+    for record in traffic.iter_scan_records(page_size=page_size):
         if is_cancelled():
             return ScanResult(False, len(latest_by_url), 0)
-        page = traffic.list(limit=page_size, offset=offset)
-        if not page:
-            break
-        for record in page:
-            if is_cancelled():
-                return ScanResult(False, len(latest_by_url), 0)
-            if record.url not in latest_by_url:
-                latest_by_url[record.url] = record
-        offset += len(page)
-        if len(page) < page_size:
-            break
+        if record.url not in latest_by_url:
+            latest_by_url[record.url] = record
 
     observed: list[Finding] = []
     for record in latest_by_url.values():
