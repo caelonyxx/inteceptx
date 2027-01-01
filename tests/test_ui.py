@@ -128,7 +128,7 @@ def test_scanner_page_scans_history_and_manages_findings(tmp_path):
     store = TrafficStore(tmp_path / "traffic.sqlite3")
     store.add(TrafficRecord(
         method="GET", url="https://example.test/account", status_code=200,
-        response_headers=(("Set-Cookie", "session=abc; Path=/"),),
+        response_headers=(("Content-Type", "text/html; charset=utf-8"),\n                         ("Set-Cookie", "session=abc; Path=/")),
         response_body=b"ok",
     ))
     window = MainWindow(store)
