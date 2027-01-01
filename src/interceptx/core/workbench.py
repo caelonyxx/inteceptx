@@ -97,8 +97,13 @@ def decode_value(value: str, encoding: str) -> str:
     if encoding == "base64":
         return base64.b64decode(value, validate=True).decode("utf-8")
     if encoding == "base64url":
-        padded = value + "=" * (-len(value) % 4)
-        return base64.urlsafe_b64decode(padded).decode("utf-8")
+        if not re.fullmatch(r"[A-Za-z0-9_-]*={0,2}", value):
+            raise ValueError("invalid Base64URL characters or padding")
+        unpadded = value.rstrip("=")
+        if len(value) - len(unpadded) > 2 or len(unpadded) % 4 == 1:
+            raise ValueError("invalid Base64URL length or padding")
+        padded = unpadded + "=" * (-len(unpadded) % 4)
+        return base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8")
     if encoding == "hex":
         return bytes.fromhex(value).decode("utf-8")
     if encoding == "url":
