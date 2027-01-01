@@ -53,7 +53,7 @@ def test_wrong_config_types_are_rejected(tmp_path):
 def test_windows_config_path_does_not_require_os_uname(monkeypatch, tmp_path):
     import interceptx.core.config as config_module
 
-    monkeypatch.setattr(config_module.os, "name", "nt")
+    monkeypatch.setattr(config_module.sys, "platform", "win32")
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
     assert config_module.config_path() == tmp_path / "Roaming" / "InterceptX" / "config.json"
 
