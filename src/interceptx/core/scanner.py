@@ -6,7 +6,6 @@ by the proxy or supplied by the operator.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import sqlite3
 import time
@@ -65,9 +64,11 @@ def analyze_response(url: str, status_code: int | None,
         add("HDR-CSP", "Content Security Policy missing", "medium",
             "Response has no Content-Security-Policy header.",
             "Define a restrictive Content-Security-Policy suited to the application's resources.")
-    if "x-frame-options" not in h and "content-security-policy" not in h:
+    csp = h.get("content-security-policy", "")
+    has_frame_ancestors = bool(re.search(r"(?:^|;)\\s*frame-ancestors\\b", csp, re.I))
+    if "x-frame-options" not in h and not has_frame_ancestors:
         add("HDR-FRAME", "Clickjacking protection not declared", "medium",
-            "Neither X-Frame-Options nor Content-Security-Policy was observed.",
+            "Neither X-Frame-Options nor a CSP frame-ancestors directive was observed.",
             "Set CSP frame-ancestors; use X-Frame-Options where legacy client support is needed.")
     if "x-content-type-options" not in h:
         add("HDR-NOSNIFF", "MIME sniffing protection missing", "low",
@@ -82,9 +83,9 @@ def analyze_response(url: str, status_code: int | None,
         add("INFO-SERVER-VERSION", "Server version disclosed", "info", f"Server: {server}",
             "Avoid exposing unnecessary product and version details in response headers.")
     if h.get("access-control-allow-origin") == "*" and h.get("access-control-allow-credentials", "").lower() == "true":
-        add("CORS-WILDCARD-CREDENTIALS", "Permissive CORS credentials configuration", "high",
+        add("CORS-WILDCARD-CREDENTIALS", "Invalid wildcard CORS credentials combination", "low",
             "Access-Control-Allow-Origin is * while Access-Control-Allow-Credentials is true.",
-            "Use an explicit trusted origin allowlist; do not combine credentialed requests with wildcard origins.")
+            "Use an explicit trusted origin allowlist; browsers reject wildcard origins for credentialed responses.")
 
     cookie_values = [value for name, value in headers if name.strip().lower() == "set-cookie"]
     for cookie in cookie_values:
