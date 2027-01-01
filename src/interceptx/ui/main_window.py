@@ -504,9 +504,9 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         title = QLabel("Target scope")
         title.setStyleSheet("font-size: 22px; font-weight: 600;")
-        self.scope_table = QTableWidget(0, 5)
+        self.scope_table = QTableWidget(0, 6)
         self.scope_table.setHorizontalHeaderLabels(
-            ["Host", "Ports", "Path prefixes", "Subdomains", "Private IPs"]
+            ["Host", "Ports", "Path prefixes", "Subdomains", "All private IPs", "Allowed private CIDRs"]
         )
         self.scope_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.scope_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -517,10 +517,17 @@ class MainWindow(QMainWindow):
         paths.setPlaceholderText("/ or /api,/admin")
         subdomains = QComboBox()
         subdomains.addItems(["Exact host only", "Include subdomains"])
-        allow_private = QCheckBox("Allow private/loopback IPs for this rule")
+        allow_private = QCheckBox("Allow all RFC1918/ULA/loopback destinations")
         allow_private.setToolTip(
-            "Enables explicitly scoped RFC1918, ULA, and loopback destinations. "
-            "Link-local, multicast, reserved, and unspecified addresses remain blocked."
+            "Broad opt-in for this exact host/port/path rule. Prefer the CIDR allowlist "
+            "for a narrow lab subnet. Link-local, multicast, reserved, and unspecified "
+            "destinations remain blocked."
+        )
+        private_cidrs = QLineEdit()
+        private_cidrs.setPlaceholderText("Narrow CIDRs: 192.168.1.0/24, 10.20.0.0/16, fd00::/8")
+        private_cidrs.setToolTip(
+            "Optional private destination CIDRs for this exact scope rule. Only RFC1918, "
+            "IPv6 ULA, and loopback subnets are accepted."
         )
         actions = QHBoxLayout()
         add, remove = QPushButton("Add allow rule"), QPushButton("Remove selected rule")
@@ -529,12 +536,18 @@ class MainWindow(QMainWindow):
             try:
                 parsed_ports = frozenset(int(item.strip()) for item in ports.text().split(",") if item.strip())
                 parsed_paths = tuple(item.strip() for item in paths.text().split(",") if item.strip())
+                parsed_private_networks = tuple(
+                    item.strip()
+                    for item in private_cidrs.text().split(",")
+                    if item.strip()
+                )
                 rule = ScopeRule(
                     host.text().strip(),
                     parsed_ports,
                     parsed_paths,
                     subdomains.currentIndex() == 1,
                     allow_private.isChecked(),
+                    parsed_private_networks,
                 )
                 self.scope.add_rule(rule)
                 self.refresh_scope()
@@ -561,8 +574,13 @@ class MainWindow(QMainWindow):
         fields.addWidget(paths, 2)
         fields.addWidget(subdomains, 1)
         fields.addWidget(allow_private, 2)
+        fields.addWidget(private_cidrs, 3)
         layout.addWidget(title)
-        layout.addWidget(QLabel("Default deny. Allow rules are explicit host, port, and path boundaries. Exclusions override allows."))
+        layout.addWidget(QLabel(
+            "Default deny. Allow rules are explicit host, port, and path boundaries. "
+            "Exclusions override allows. Private destinations require a broad opt-in "
+            "or a matching private CIDR allowlist."
+        ))
         layout.addLayout(fields)
         layout.addLayout(actions)
         layout.addWidget(self.scope_table, 1)
@@ -581,6 +599,7 @@ class MainWindow(QMainWindow):
                 ",".join(rule.path_prefixes),
                 "Yes" if rule.include_subdomains else "No",
                 "Yes" if rule.allow_private else "No",
+                ",".join(rule.private_networks),
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -593,10 +612,12 @@ class MainWindow(QMainWindow):
         method, target = QComboBox(), QLineEdit()
         method.addItems(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
         target.setPlaceholderText("Absolute URL, e.g. https://example.test/api")
-        allow_private = QCheckBox("Allow private/loopback IPs for this authorized target")
+        allow_private = QCheckBox("Allow all private/loopback destinations")
         allow_private.setToolTip(
-            "Only enable this for an explicitly authorized local or private-network test target."
+            "Broad authorization for this exact target. Prefer a narrow private CIDR below."
         )
+        private_cidrs = QLineEdit()
+        private_cidrs.setPlaceholderText("Private CIDRs: 192.168.1.0/24, fd00::/8")
         headers, body, response_view, diff_view = (
             QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit(), QPlainTextEdit()
         )
@@ -619,8 +640,22 @@ class MainWindow(QMainWindow):
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                     raise ValueError("Enter an absolute HTTP or HTTPS URL")
                 port = parsed.port or (443 if parsed.scheme == "https" else 80)
-                self.scope.add_rule(ScopeRule(parsed.hostname, frozenset({port}), allow_private=allow_private.isChecked()))
-                status.setText(f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action).")
+                parsed_private_networks = tuple(
+                    item.strip()
+                    for item in private_cidrs.text().split(",")
+                    if item.strip()
+                )
+                self.scope.add_rule(
+                    ScopeRule(
+                        parsed.hostname,
+                        frozenset({port}),
+                        allow_private=allow_private.isChecked(),
+                        private_networks=parsed_private_networks,
+                    )
+                )
+                status.setText(
+                    f"Authorized {parsed.hostname}:{port} (all paths; explicit operator action)."
+                )
                 send.setEnabled(True)
             except (ValueError, UnicodeError) as exc:
                 status.setText(f"Cannot authorize target: {exc}")
@@ -676,6 +711,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(method)
         layout.addWidget(target)
         layout.addWidget(allow_private)
+        layout.addWidget(private_cidrs)
         layout.addWidget(status)
         layout.addWidget(QLabel("Editable request headers"))
         layout.addWidget(headers, 1)
