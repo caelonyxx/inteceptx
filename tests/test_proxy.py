@@ -2,6 +2,7 @@ import asyncio
 
 from interceptx.core.proxy import ProxyServer
 from interceptx.core.scope import ScopeManager, ScopeRule
+from interceptx.core.traffic import TrafficStore
 
 
 def test_http_forwarding_rewrites_absolute_form_and_returns_response():
@@ -159,3 +160,48 @@ def test_proxy_refuses_non_loopback_listener():
         assert "loopback" in str(exc)
     else:
         raise AssertionError("non-loopback proxy binding was accepted")
+
+
+def test_http_forwarding_persists_redacted_traffic(tmp_path):
+    async def scenario():
+        async def origin(reader, writer):
+            await reader.readuntil(b"\\r\\n\\r\\n")
+            writer.write(
+                b"HTTP/1.1 201 Created\\r\\nContent-Length: 2\\r\\n"
+                b"Set-Cookie: session=private\\r\\nConnection: close\\r\\n\\r\\nok"
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        origin_server = await asyncio.start_server(origin, "127.0.0.1", 0)
+        origin_port = origin_server.sockets[0].getsockname()[1]
+        scope = ScopeManager()
+        scope.add_rule(ScopeRule("127.0.0.1", ports=frozenset({origin_port})))
+        store = TrafficStore(tmp_path / "proxy-history.sqlite3")
+        proxy = ProxyServer(scope, port=0, traffic_store=store)
+        host, port = await proxy.start()
+        try:
+            reader, writer = await asyncio.open_connection(host, port)
+            writer.write(
+                f"GET http://127.0.0.1:{origin_port}/private HTTP/1.1\\r\\n"
+                "Authorization: Bearer top-secret\\r\\n\\r\\n".encode("ascii")
+            )
+            await writer.drain()
+            response = await reader.read()
+            writer.close()
+            await writer.wait_closed()
+            assert response.startswith(b"HTTP/1.1 201 Created")
+            records = store.list()
+            assert len(records) == 1
+            assert records[0].status_code == 201
+            assert records[0].url.endswith("/private")
+            assert records[0].request_headers[0] == ("Authorization", "[REDACTED]")
+            assert ("Set-Cookie", "[REDACTED]") in records[0].response_headers
+            assert records[0].response_body == b"ok"
+        finally:
+            await proxy.stop()
+            origin_server.close()
+            await origin_server.wait_closed()
+
+    asyncio.run(scenario())
