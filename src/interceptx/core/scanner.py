@@ -65,7 +65,7 @@ def analyze_response(url: str, status_code: int | None,
             "Response has no Content-Security-Policy header.",
             "Define a restrictive Content-Security-Policy suited to the application's resources.")
     csp = h.get("content-security-policy", "")
-    has_frame_ancestors = bool(re.search(r"(?:^|;)\\s*frame-ancestors\\b", csp, re.I))
+    has_frame_ancestors = bool(re.search(r"(?:^|;)\s*frame-ancestors\b", csp, re.I))
     if "x-frame-options" not in h and not has_frame_ancestors:
         add("HDR-FRAME", "Clickjacking protection not declared", "medium",
             "Neither X-Frame-Options nor a CSP frame-ancestors directive was observed.",
