@@ -74,3 +74,47 @@ def test_proxy_worker_starts_and_stops_loopback_listener():
     assert stopped.wait(3000)
     worker.wait(3000)
     assert not worker.isRunning()
+
+
+
+def test_decoder_disables_encode_for_jwt_and_keeps_unverified_warning():
+    from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.navigation.setCurrentRow(6)
+    mode = window.findChild(QComboBox, "decoderMode")
+    encode = window.findChild(QPushButton, "decoderEncodeButton")
+    assert mode is not None and encode is not None
+    assert encode.isEnabled()
+    mode.setCurrentText("jwt")
+    assert not encode.isEnabled()
+    assert any("does not verify" in label.text() for label in window.findChildren(QLabel))
+    window.close()
+    app.processEvents()
+
+
+def test_comparer_reports_identical_and_changed_messages():
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.navigation.setCurrentRow(7)
+    panes = window.findChildren(QPlainTextEdit)
+    assert len(panes) >= 3
+    left, right, result = panes[-3], panes[-2], panes[-1]
+    summary = window.findChild(QLabel, "comparerSummary")
+    compare = next(button for button in window.findChildren(QPushButton)
+                   if button.text() == "Compare")
+    left.setPlainText("Host: one\n")
+    right.setPlainText("Host: one\n")
+    compare.click()
+    assert result.toPlainText() == "No differences."
+    assert "Identical" in summary.text()
+    right.setPlainText("Host: two\n")
+    compare.click()
+    assert "-Host: one" in result.toPlainText()
+    assert "+Host: two" in result.toPlainText()
+    assert "Differences found" in summary.text()
+    window.close()
+    app.processEvents()
