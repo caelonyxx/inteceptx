@@ -17,11 +17,9 @@ from interceptx.core.http1 import (
     FramingError, framing, parse_headers, read_block, read_chunked, read_response, tokens, values,
 )
 from interceptx.core.netpolicy import AddressDenied, open_connection
-from interceptx.core.scope import normalize_host
-from interceptx.core.websocket import ProtocolError, accept_key, relay as websocket_relay
-from interceptx.core.scope import ScopeManager
+from interceptx.core.scope import ScopeManager, normalize_host
 from interceptx.core.traffic import TrafficRecord, TrafficStore
-from interceptx.core.netpolicy import AddressDenied, open_connection
+from interceptx.core.websocket import ProtocolError, accept_key, relay as websocket_relay
 
 
 _HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -210,32 +208,6 @@ class ProxyServer:
             if not keep_alive:
                 return
         await self._send_error(writer, 429, "Connection Request Limit Reached")
-
-    @staticmethod
-    def _parse_request_head(
-        header: bytes,
-    ) -> tuple[bytes, bytes, bytes, list[tuple[bytes, bytes]]]:
-        lines = header[:-4].split(b"\r\n")
-        if not lines:
-            raise ProxyError("400 Bad Request")
-        parts = lines[0].split(b" ")
-        if len(parts) != 3 or parts[2] not in {b"HTTP/1.0", b"HTTP/1.1"}:
-            raise ProxyError("400 Bad Request")
-        method, target, version = parts
-        if not _HEADER_NAME.fullmatch(method):
-            raise ProxyError("400 Bad Request")
-        headers: list[tuple[bytes, bytes]] = []
-        for line in lines[1:]:
-            if not line or line[:1] in {b" ", b"\t"} or b":" not in line:
-                raise ProxyError("400 Bad Request")
-            name, value = line.split(b":", 1)
-            if not _HEADER_NAME.fullmatch(name):
-                raise ProxyError("400 Bad Request")
-            value = value.strip(b" \t")
-            if any(byte < 32 and byte != 9 or byte == 127 for byte in value):
-                raise ProxyError("400 Bad Request")
-            headers.append((name, value))
-        return method.upper(), target, version, headers
 
     @staticmethod
     def _keep_alive(version: bytes, headers: list[tuple[bytes, bytes]]) -> bool:
